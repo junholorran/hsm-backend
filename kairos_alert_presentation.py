@@ -79,6 +79,8 @@ def _reason_lines(e):
             text=f"Fechamento {tf} {price(r.get('close'))} além da borda {price(r.get('level'))} do FVG; falha da zona do plano"
         elif r.get('basis')=='FVG_EVIDENCE_MISSING':
             text='Evidência das velas do FVG indisponível ou inconsistente; plano encerrado por falta de validação, sem falha de preço comprovada'
+        elif code=='OPPOSING_H1_STRUCTURE':
+            text='Estrutura H1 contrária à entrada; aguardar nova confirmação H1 e M15'
         elif code=='OPPOSITE_M15_BREAK':
             text=f"{r.get('kind') or 'Quebra'} contrário M15 além de {price(r.get('level'))}; fechamento {price(r.get('close'))}"
         else:

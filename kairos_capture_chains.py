@@ -256,6 +256,18 @@ def _h1_entry_conflict(h1, cutoff, side, cache):
     return None
 
 
+def _h4_reversal_ready(h1, capture, reaction, event, cache):
+    origin_tf = (capture.get('htf_location') or {}).get('tf') or capture.get('liquidity_tf')
+    if origin_tf != 'H4':
+        return True
+    reaction_ts = reaction['confirmed_ts']
+    before, _ = _h1_direction(h1, reaction_ts, cache)
+    if before is None or before == event['side']:
+        return True
+    side, changed = _h1_direction(h1, event['open_ts'], cache)
+    return side == event['side'] and changed is not None and changed > reaction_ts
+
+
 def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
     """Pure causal transition, returning copied state and immutable alert facts.
 
@@ -503,6 +515,8 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                 if capture.get('origin_kind') != 'HTF_FVG_TOUCH':
                     if not (candle['c'] > capture['nivel'] if direction == 'LONG' else candle['c'] < capture['nivel']):
                         continue
+                if primary.enabled() and not _h4_reversal_ready(h1, capture, reaction, event, h1_cache):
+                    continue
                 causal_capture = {**capture, 'first_capture_ts':reaction['leg_start_ts'],
                                   'sweep_ts':reaction['leg_start_ts']}
                 if primary.enabled() and (event['open_ts']<state['m15_primary_since'] or not primary.valid_break(m15,event)):

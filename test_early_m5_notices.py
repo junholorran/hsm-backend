@@ -165,14 +165,15 @@ def test_future_swing_confirmation_cannot_create_notice(monkeypatch):
     assert events==[]
 
 
-def test_early_notice_uses_durable_retry_and_not_a_parallel_sender(tmp_path,monkeypatch):
+def test_early_notice_is_recorded_but_not_delivered(tmp_path,monkeypatch):
     path=tmp_path/'chains.db'
     for cutoff in [ts(15,55),ts(16,15),ts(20,30),ts(20,35)]:run(path,cutoff,monkeypatch)
     failed=[];success=[]
     assert not chains.deliver('BNBUSD',lambda msg:failed.append(msg) or False,str(path))
     assert chains.deliver('BNBUSD',lambda msg:success.append(msg) or True,str(path))
     assert failed[0]==success[0]
-    assert 'CHoCH M5' in '\n'.join(success)
+    assert any(e['stage'] == 'M5_ANTECIPADO' for e in outbox(path))
+    assert 'CHoCH M5' not in '\n'.join(success)
     assert chains.deliver('BNBUSD',lambda _:(_ for _ in ()).throw(AssertionError('duplicate')),str(path))
 
 

@@ -764,9 +764,12 @@ def message(event):
 
 
 def _entry_notice_allowed(event):
-    if event.get('stage') not in ('M15_QUEBRA', 'M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO', 'M5_ANTECIPADO'):
+    stage = event.get('stage')
+    if stage in ('M15_QUEBRA', 'M5_ANTECIPADO', 'M5_ANTECIPADO_INVALIDADO'):
+        return False
+    if stage not in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):
         return True
-    if event.get('stage')!='M5_ANTECIPADO' and bool(event.get('primary_policy'))!=primary.enabled():
+    if bool(event.get('primary_policy')) != primary.enabled():
         return False
     if not entry_direction_allowed(event.get('capture') or {}, event.get('direction')):
         return False

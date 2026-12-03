@@ -17,19 +17,12 @@ def test_normal_direct_fvg_does_not_require_force(side):
     assert primary.direct_zone(rows,e,23*M15,en)==z
 
 
-def test_normal_break_arms_causal_plan_and_marks_no_fire(monkeypatch):
+def test_weak_long_does_not_arm(monkeypatch):
     monkeypatch.setenv('KAIROS_M15_PRIMARY_FVG','true')
     state,_=run_native({},20*M15,weak=True)
-    for cut in (21*M15,22*M15):state,events=run_native(state,cut,weak=True)
-    assert any(e['stage']=='M15_QUEBRA' for e in events)
-    assert events[-1]['break_strong'] is False
-    state,events=run_native(state,23*M15,weak=True)
-    ready=next(e for e in events if e['stage']=='M15_ARMADO')
-    assert ready['break_strong'] is False
-    from kairos_notice_context import format_entry_notice
-    text='\n'.join(format_entry_notice([ready],now_ts=23*M15))
-    assert 'PREPARAR ORDEM LIMITE' in text and '🔥' not in text
-    assert 'COMPRA' in text
+    for cut in (21*M15,22*M15,23*M15):
+        state,events=run_native(state,cut,weak=True)
+        assert not any(e['stage'] in ('M15_QUEBRA','M15_ARMADO') for e in events)
 
 @pytest.mark.parametrize('strong',[False,True])
 def test_fire_depends_on_classification_not_primary_mode(strong):
@@ -76,7 +69,7 @@ def test_reaction_still_must_precede_normal_break(monkeypatch):
     assert not any(e['stage'] in ('M15_QUEBRA','M15_ARMADO') for e in events)
 
 
-def test_normal_short_transition_and_notice(monkeypatch):
+def test_weak_short_does_not_arm(monkeypatch):
     import test_m15_primary as fixture
     rows,c,e,z=inputs();rows[21].update(o=101.04,h=101.5,l=101,c=101.1)
     def mirror(bar):return dict(bar,o=200-bar['o'],h=200-bar['l'],l=200-bar['h'],c=200-bar['c'])
@@ -93,12 +86,7 @@ def test_normal_short_transition_and_notice(monkeypatch):
     stages=[]
     for cut in (21*M15,22*M15,23*M15):
         state,events=run_native(state,cut,rx_override=rx);stages.extend(e['stage'] for e in events)
-    assert 'M15_QUEBRA' in stages and 'M15_ARMADO' in stages
-    ready=next(e for e in events if e['stage']=='M15_ARMADO')
-    assert ready['direction']=='SHORT' and ready['break_strong'] is False
-    from kairos_notice_context import format_entry_notice
-    text='\n'.join(format_entry_notice([ready],now_ts=23*M15))
-    assert 'VENDA' in text and '🔥' not in text
+    assert 'M15_QUEBRA' not in stages and 'M15_ARMADO' not in stages
 
 
 def test_persisted_strict_plan_still_arms_and_retests_with_original_badge(monkeypatch):

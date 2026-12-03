@@ -519,7 +519,7 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                     continue
                 causal_capture = {**capture, 'first_capture_ts':reaction['leg_start_ts'],
                                   'sweep_ts':reaction['leg_start_ts']}
-                if primary.enabled() and (event['open_ts']<state['m15_primary_since'] or not primary.valid_break(m15,event)):
+                if primary.enabled() and (event['open_ts']<state['m15_primary_since'] or not primary.strong_break(m15,event)):
                     continue
                 wait_since = rec.get('h1_entry_wait', {}).get(event['side'])
                 if primary.enabled() and wait_since is not None:
@@ -546,7 +546,7 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                 emit(cid, rec, 'M15_QUEBRA', break_ts=event['close_ts'], direction=direction,
                      kind=event['kind'], level=event['level'],
                      primary_policy=primary.POLICY if primary.enabled() else None,
-                     break_strong=primary.strong_break(m15,event) if primary.enabled() else False,
+                     break_strong=primary.enabled(),
                      parent_zone=zone if _zone_ok(zone) else None,invalidation=event['opposite_level'])
                 plan = dict(break_ts=event['close_ts'], observed_ts=observed_ts, invalidated=False,
                             invalidation=event['opposite_level'],
@@ -554,7 +554,7 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                             parent_zone=zone if _zone_ok(zone) else None)
                 if primary.enabled():
                     plan['primary_policy']=primary.POLICY
-                    plan['break_strong']=primary.strong_break(m15,event)
+                    plan['break_strong']=True
                 plan['break'] = copy.deepcopy(event)
                 rec['plan'] = plan
         if origin_removed is not None and origin_removed <= cutoff:
@@ -568,7 +568,11 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
         if not plan or plan.get('invalidated') or plan.get('m5_zone'):
             continue
         if plan.get('primary_policy') and not plan.get('m15_zone'):
-            zone=primary.direct_zone(m15,plan['break'],cutoff,engine)
+            if not primary.strong_break(m15,plan['break']):
+                plan['invalidated']=True
+                if rec.get('episode'):rec['episode']['consumed']=False
+                continue
+            zone=primary.direct_zone(m15,plan['break'],cutoff,engine,leg_start=plan['causal_start_ts'])
             if zone and _removed_at(zone,m15,M15,engine) is None:
                 conflict = _h1_entry_conflict(h1, cutoff, plan['break']['side'], h1_cache)
                 if conflict:

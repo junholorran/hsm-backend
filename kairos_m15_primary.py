@@ -27,7 +27,7 @@ def valid_break(candles,event):
 
 
 def strong_break(candles,event):
-    """Classification only: the original balanced force metric controls the badge."""
+    """Require the balanced displacement metric on a native closed break."""
     from kairos_fvg_force_shadow import _metrics
     if not valid_break(candles,event):
         return False
@@ -44,17 +44,28 @@ def notice_is_strong(event):
     return event.get('primary_policy')==LEGACY_STRONG_POLICY
 
 
-def direct_zone(candles,event,cutoff,engine):
+def direct_zone(candles,event,cutoff,engine,*,leg_start=None):
     from kairos_fvg_force_shadow import assess_fvg
     rows=[c for c in candles if c['t']+900000<=cutoff]
+    candidates = []
     for z in engine._kairos_fvg_states(rows,lookback=len(rows)):
         if (not (z.get('ludo_fvg') is True or z.get('lux_fvg') is True) or z.get('tipo') not in ('FVG_bullish','FVG_bearish')
-            or (z.get('source_mid') or {}).get('t')!=event['open_ts']):continue
+):continue
         sources=[z.get(k) or {} for k in ('source_a','source_mid','source_c')]
         if any((c.get('l',float('-inf'))<event['opposite_level'] if event['side']=='UP'
                 else c.get('h',float('inf'))>event['opposite_level']) for c in sources):continue
         result=assess_fvg(rows,z,event,900000,cutoff)
-        if (result.get('geometry_valid') and result.get('direct_break')
-            and result.get('close_beyond_level',0)>0
-            and z.get('invalidated_ts') is None):return z
+        if (not result.get('geometry_valid') or not result.get('inside_causal_leg')
+                or result.get('close_beyond_level',0)<=0 or z.get('invalidated_ts') is not None):
+            continue
+        a, middle, _ = sources
+        if leg_start is not None and a['t'] < leg_start:
+            continue
+        if not result['direct_break']:
+            if leg_start is None:
+                continue
+            if not (middle['c'] > middle['o'] if event['side']=='UP' else middle['c'] < middle['o']):
+                continue
+        candidates.append((result['direct_break'], middle['t'], z))
+    return max(candidates, key=lambda row: row[:2])[2] if candidates else None
     return None

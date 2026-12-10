@@ -2036,6 +2036,8 @@ def _kairos_replay_failure_audit(pair, cycle_started_ms, replay_result, watermar
 
 
 def _kairos_live_scanner_loop():
+    from kairos_fast_flow_watch import enabled as fast_watch_enabled
+    interval = min(_KAIROS_LIVE_INTERVAL_SECONDS, 60) if fast_watch_enabled() else _KAIROS_LIVE_INTERVAL_SECONDS
     while True:
         cycle_started_ms = int(time.time() * 1000)
         with ThreadPoolExecutor(max_workers=_KAIROS_LIVE_WORKERS) as pool:
@@ -2100,7 +2102,7 @@ def _kairos_live_scanner_loop():
 
                 except Exception as e:
                     print(f"[KAIROS_LIVE] scan error pair={pair}: {e}", flush=True)
-        time.sleep(max(0.1,_KAIROS_LIVE_INTERVAL_SECONDS-(time.time()-cycle_started_ms/1000)))
+        time.sleep(max(0.1,interval-(time.time()-cycle_started_ms/1000)))
 
 if os.environ.get('RAILWAY_SERVICE_NAME') == 'kairos-poi-abc-sol' and os.environ.get('SCANNER_ENABLED', 'true').strip().lower() == 'true':
     threading.Thread(target=_kairos_live_scanner_loop, daemon=True).start()

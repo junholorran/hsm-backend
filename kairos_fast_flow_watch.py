@@ -1,0 +1,155 @@
+"""Early Ludo reversal notices on closed M1/M5 after a native HTF zone touch."""
+import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from kairos_htf_fvg_alerts import formation_close
+from kairos_ludo_structure import structure_snapshot
+
+MINUTE = 60_000
+ORIGINS = ("W1", "D1", "H4", "H1")
+FLOW = {"W1": 10_080 * MINUTE, "D1": 1440 * MINUTE,
+        "H4": 240 * MINUTE, "H1": 60 * MINUTE}
+ZONE_SIDES = {"FVG_bullish": "UP", "IFVG_bullish": "UP",
+              "FVG_bearish": "DOWN", "IFVG_bearish": "DOWN"}
+ACTIVE = {"ATIVA", "TOCADA", "PARCIAL", "IFVG"}
+# At most one four-hour candle between the touch and the first reversal.
+TOUCH_WINDOW = 240 * MINUTE
+RETRY_WINDOW = 15 * MINUTE
+
+
+def enabled():
+    return os.environ.get("KAIROS_FAST_FLOW_WATCH", "").strip().lower() == "true"
+
+
+def matching_origin(maps, m1, event, earlier):
+    start = event["open_ts"]
+    candidates = []
+    for tf in ORIGINS:
+        for zone in (maps.get(tf) or {}).get("zones", []):
+            kind = zone.get("tipo")
+            if ZONE_SIDES.get(kind) != event["side"] or zone.get("state") not in ACTIVE:
+                continue
+            if not (zone.get("ludo_fvg") or zone.get("lux_fvg") or zone.get("lux_ifvg")):
+                continue
+            if kind.startswith("IFVG"):
+                flipped = zone.get("flip_ts")
+                ready = flipped + FLOW[tf] if flipped is not None else None
+            else:
+                ready = formation_close(zone, tf)
+            if ready is None or ready >= start:
+                continue
+            bottom, top = zone["bottom"], zone["top"]
+            up = event["side"] == "UP"
+            rows = [c for c in m1 if ready <= c["t"] < start]
+            if any((c["l"] <= bottom if up else c["h"] >= top)
+                   for c in rows if not kind.startswith("IFVG")):
+                continue
+            if kind.startswith("IFVG") and any((c["c"] < bottom if up else c["c"] > top) for c in rows):
+                continue
+            touches = [c for c in rows if c["h"] >= bottom and c["l"] <= top]
+            if not touches:
+                continue
+            # Find the first bar of the latest continuous interaction.
+            touch = touches[-1]
+            for previous in reversed(touches[:-1]):
+                if touch["t"] - previous["t"] != MINUTE:
+                    break
+                touch = previous
+            if not start - TOUCH_WINDOW <= touch["t"]:
+                continue
+            if any(c["close_ts"] > touch["t"] and c["open_ts"] < start
+                   and c["side"] == event["side"] and c["kind"] == "CHoCH"
+                   for c in earlier):
+                continue
+            candidates.append(dict(tf=tf, tipo=kind, bottom=bottom, top=top,
+                                   touch_close_ts=touch["t"] + MINUTE))
+    return max(candidates, key=lambda x: (x["touch_close_ts"], FLOW[x["tf"]]), default=None)
+
+
+def build_events(maps, candles, cutoff):
+    """Emit context/zone stages, using only data known at each break."""
+    out = []
+    minute = [c for c in candles.get("M1", []) if c["t"] + MINUTE <= cutoff]
+    if not minute or minute[-1]["t"] + MINUTE != cutoff:
+        return out
+    if structure_snapshot(minute, MINUTE, cutoff)["status"] != "OK":
+        return out
+    for tf, duration in (("M1", MINUTE), ("M5", 5 * MINUTE)):
+        rows = [c for c in candles.get(tf, []) if c["t"] + duration <= cutoff]
+        if not rows or rows[-1]["t"] + duration != cutoff // duration * duration:
+            continue
+        events = structure_snapshot(rows, duration, cutoff)["events"]
+        for index, event in enumerate(events):
+            closed = event["close_ts"]
+            if event["kind"] != "CHoCH" or closed < cutoff - RETRY_WINDOW:
+                continue
+            flow = {}
+            for higher, period in FLOW.items():
+                state = structure_snapshot(candles.get(higher, []), period, closed)["state"]
+                flow[higher] = state["direction"] if state else None
+            if any(flow[higher] != event["side"] for higher in ("D1", "H4", "H1")):
+                continue
+            origin = matching_origin(maps, minute, event, events[:index])
+            if origin is None:
+                continue
+            key = f"FAST_FLOW|{tf}|{event['side']}|{closed}"
+            report = dict(key=key, notice_kind="FAST_FLOW_FVG", tf=tf,
+                          direction=event["side"], level=event["level"], close=event["close"],
+                          confirmation_close_ts=closed, break_ts=closed, flow=flow, origin=origin)
+            out.append(report)
+            for leg_break in events[index:]:
+                # A subsequent BOS may supply the imbalance when the first
+                # CHoCH left none, while structure is still in the same leg.
+                if leg_break["side"] != event["side"]:
+                    break
+                i = leg_break["index"]
+                if not 0 < i < len(rows) - 1:
+                    break
+                first, _, third = rows[i-1:i+2]
+                if event["side"] == "UP":
+                    bottom, top = first["h"], third["l"]
+                else:
+                    bottom, top = third["h"], first["l"]
+                if bottom >= top:
+                    continue
+                ready = third["t"] + duration
+                visited = any(c["t"] >= ready and c["h"] >= bottom and c["l"] <= top
+                              for c in minute)
+                protected = leg_break["opposite_level"]
+                failed = any(c["t"] >= ready and
+                             (c["l"] <= protected if event["side"] == "UP" else c["h"] >= protected)
+                             for c in minute)
+                if not visited and not failed:
+                    out.append(dict(report, key=key+"|ZONE",
+                                    confirmation_close_ts=ready,
+                                    fvg_bottom=bottom, fvg_top=top,
+                                    protection=protected, fvg_break_kind=leg_break["kind"],
+                                    fvg_break_ts=leg_break["close_ts"]))
+                break
+    return sorted(out, key=lambda e: e["confirmation_close_ts"])
+
+
+def format_watch(pair, event):
+    clock = lambda t: datetime.fromtimestamp(t/1000, ZoneInfo("Europe/Lisbon")).strftime("%d/%m %H:%M")
+    def price(value):
+        return f"{value:.8f}".rstrip("0").rstrip(".").replace(".", ",")
+    up = event["direction"] == "UP"
+    origin = event["origin"]
+    lines = [
+        f"🔎 KAIROS | {'FVG PARA RETESTE' if 'fvg_bottom' in event else 'PRIMEIRA VIRADA'} {event['tf']}",
+        f"{pair} · {'COMPRA' if up else 'VENDA'} EM OBSERVAÇÃO",
+        f"Toque {origin['tf']} {origin['tipo'].split('_')[0]} "
+        f"{price(origin['bottom'])}–{price(origin['top'])} · {clock(origin['touch_close_ts'])}",
+        "Fluxo " + " | ".join(f"{tf} { {'UP':'↑','DOWN':'↓'}.get(side,'↔')}"
+                             for tf, side in event["flow"].items()),
+        f"CHoCH {event['tf']} além de {price(event['level'])}, "
+        f"fechou {price(event['close'])} · {clock(event['break_ts'])}",
+    ]
+    if "fvg_bottom" in event:
+        lines.append(f"FVG do {event['fvg_break_kind']} das {clock(event['fvg_break_ts'])}: "
+                     f"{price(event['fvg_bottom'])}–{price(event['fvg_top'])} · "
+                     f"proteção de referência {price(event['protection'])} · aguardar reteste")
+    else:
+        lines.append("Aguardar FVG da quebra e reteste.")
+    return "\n".join(lines + ["CONTEXTO · SEM ORDEM · DEMO / MANUAL"])

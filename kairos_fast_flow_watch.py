@@ -3,6 +3,7 @@ import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from kairos_fvg_force_shadow import _metrics
 from kairos_htf_fvg_alerts import formation_close
 from kairos_ludo_structure import structure_snapshot
 
@@ -16,6 +17,8 @@ ACTIVE = {"ATIVA", "TOCADA", "PARCIAL", "IFVG"}
 # At most one four-hour candle between the touch and the first reversal.
 TOUCH_WINDOW = 240 * MINUTE
 RETRY_WINDOW = 15 * MINUTE
+HIGH_LEVELS = {"PMH", "PWH", "PDH", "EQH", "SWING_HIGH", "LUDO_SWING_HIGH"}
+LOW_LEVELS = {"PML", "PWL", "PDL", "EQL", "SWING_LOW", "LUDO_SWING_LOW"}
 
 
 def enabled():
@@ -66,7 +69,41 @@ def matching_origin(maps, m1, event, earlier, origin_tfs=ORIGINS):
     return max(candidates, key=lambda x: (x["touch_close_ts"], FLOW[x["tf"]]), default=None)
 
 
-def build_events(maps, candles, cutoff):
+def reaction_liquidity(minute, levels, origin, event):
+    """Find a first breach and reclaim on closed M1 bars of this reaction."""
+    up = event["side"] == "UP"
+    types = LOW_LEVELS if up else HIGH_LEVELS
+    touch_open = origin["touch_close_ts"] - MINUTE
+    rows = [c for c in minute if c["t"] + MINUTE <= event["close_ts"]]
+    matches = []
+    for level in levels:
+        tf, kind = level.get("tf"), level.get("type")
+        known, value = level.get("confirmed_ts"), level.get("level")
+        if tf not in (*ORIGINS, "MN", "M15") or kind not in types or known is None or value is None:
+            continue
+        captured = level.get("captured_ts")
+        capture_confirmed = level.get("capture_confirm_ts")
+        if captured is not None and capture_confirmed is None:
+            capture_confirmed = captured + FLOW.get(tf, 15 * MINUTE)
+        if capture_confirmed is not None and capture_confirmed <= touch_open:
+            continue
+        for i, candle in enumerate(rows):
+            extreme = candle["l" if up else "h"]
+            if candle["t"] < known or not (extreme < value if up else extreme > value):
+                continue
+            if candle["t"] >= touch_open:
+                # The break must end on the reclaimed side of the swept level.
+                reclaimed = event["close"] > value if up else event["close"] < value
+                reclaim = next((c for c in rows[i:] if (c["c"] > value if up else c["c"] < value)), None)
+                if reclaimed and reclaim is not None:
+                    matches.append(dict(tf=tf, tipo=kind, level=value, extreme=extreme,
+                                        sweep_ts=candle["t"] + MINUTE,
+                                        reclaim_ts=reclaim["t"] + MINUTE))
+            break
+    return max(matches, key=lambda x: (x["sweep_ts"], FLOW.get(x["tf"], 0)), default=None)
+
+
+def build_events(maps, candles, cutoff, liquidity_levels=()):
     """Emit context/zone stages, using only data known at each break."""
     out = []
     minute = [c for c in candles.get("M1", []) if c["t"] + MINUTE <= cutoff]
@@ -95,11 +132,13 @@ def build_events(maps, candles, cutoff):
             origin = matching_origin(maps, minute, event, events[:index], origin_tfs)
             if origin is None:
                 continue
+            liquidity = reaction_liquidity(minute, liquidity_levels, origin, event)
+            displacement = _metrics(rows, event["index"], side, duration)["experimental_balanced"]
             key = f"FAST_FLOW|{tf}|{event['side']}|{closed}"
             report = dict(key=key, notice_kind="FAST_FLOW_FVG", tf=tf,
                           direction=event["side"], level=event["level"], close=event["close"],
                           confirmation_close_ts=closed, break_ts=closed, flow=flow, origin=origin,
-                          h1_conflict=h1_conflict)
+                          h1_conflict=h1_conflict, liquidity=liquidity, displacement=displacement)
             out.append(report)
             for leg_break in events[index:]:
                 # A subsequent BOS may supply the imbalance when the first
@@ -151,6 +190,16 @@ def format_watch(pair, event):
     ]
     if event.get("h1_conflict"):
         lines.append("H1 em sentido contrário · reação a observar.")
+    liquidity = event.get("liquidity")
+    if liquidity:
+        lines.append(f"💧 Varredura {liquidity['tf']} {liquidity['tipo']} @ {price(liquidity['level'])} · "
+                     f"pavio {price(liquidity['extreme'])} às {clock(liquidity['sweep_ts'])} · "
+                     f"fechou de volta às {clock(liquidity['reclaim_ts'])}")
+    else:
+        lines.append("💧 Varredura nesta reação por confirmar.")
+    displacement = {True: "confirmado", False: "abaixo do critério",
+                    None: "histórico insuficiente"}[event.get("displacement")]
+    lines.append(f"Deslocamento do CHoCH {event['tf']} · {displacement}")
     if "fvg_bottom" in event:
         lines.append(f"FVG do {event['fvg_break_kind']} das {clock(event['fvg_break_ts'])}: "
                      f"{price(event['fvg_bottom'])}–{price(event['fvg_top'])} · "
@@ -158,3 +207,4 @@ def format_watch(pair, event):
     else:
         lines.append("Aguardar FVG da quebra e reteste.")
     return "\n".join(lines + ["CONTEXTO · SEM ORDEM · DEMO / MANUAL"])
+

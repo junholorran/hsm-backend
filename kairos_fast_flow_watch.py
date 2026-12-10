@@ -282,6 +282,7 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
 
     for episode in episodes:
         episode["flow"] = flow_at(episode.get("break_ts", episode["confirmation_close_ts"]))
+        episode["tipo"] = "FAST_RETEST" if "fvg_bottom" in episode else "FAST_" + episode["stage"]
     out.extend(episodes)
     episode_breaks = {(e["tf"], e.get("break_ts")) for e in episodes if "fvg_bottom" not in e}
     episode_zones = {(e["tf"], e["fvg_break_ts"]) for e in episodes if "fvg_bottom" in e}

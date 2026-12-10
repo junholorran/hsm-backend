@@ -22,10 +22,10 @@ def enabled():
     return os.environ.get("KAIROS_FAST_FLOW_WATCH", "").strip().lower() == "true"
 
 
-def matching_origin(maps, m1, event, earlier):
+def matching_origin(maps, m1, event, earlier, origin_tfs=ORIGINS):
     start = event["open_ts"]
     candidates = []
-    for tf in ORIGINS:
+    for tf in origin_tfs:
         for zone in (maps.get(tf) or {}).get("zones", []):
             kind = zone.get("tipo")
             if ZONE_SIDES.get(kind) != event["side"] or zone.get("state") not in ACTIVE:
@@ -45,8 +45,7 @@ def matching_origin(maps, m1, event, earlier):
             if any((c["l"] <= bottom if up else c["h"] >= top)
                    for c in rows if not kind.startswith("IFVG")):
                 continue
-            if kind.startswith("IFVG") and any((c["c"] < bottom if up else c["c"] > top) for c in rows):
-                continue
+            # The native map owns IFVG invalidation on the zone's timeframe.
             touches = [c for c in rows if c["h"] >= bottom and c["l"] <= top]
             if not touches:
                 continue
@@ -59,7 +58,7 @@ def matching_origin(maps, m1, event, earlier):
             if not start - TOUCH_WINDOW <= touch["t"]:
                 continue
             if any(c["close_ts"] > touch["t"] and c["open_ts"] < start
-                   and c["side"] == event["side"] and c["kind"] == "CHoCH"
+                   and c["side"] == event["side"]
                    for c in earlier):
                 continue
             candidates.append(dict(tf=tf, tipo=kind, bottom=bottom, top=top,
@@ -88,15 +87,19 @@ def build_events(maps, candles, cutoff):
             for higher, period in FLOW.items():
                 state = structure_snapshot(candles.get(higher, []), period, closed)["state"]
                 flow[higher] = state["direction"] if state else None
-            if any(flow[higher] != event["side"] for higher in ("D1", "H4", "H1")):
+            side = event["side"]
+            if any(flow[higher] != side for higher in ("D1", "H4")) or flow["H1"] not in ("UP", "DOWN"):
                 continue
-            origin = matching_origin(maps, minute, event, events[:index])
+            h1_conflict = flow["H1"] != side
+            origin_tfs = ORIGINS[:-1] if h1_conflict else ORIGINS
+            origin = matching_origin(maps, minute, event, events[:index], origin_tfs)
             if origin is None:
                 continue
             key = f"FAST_FLOW|{tf}|{event['side']}|{closed}"
             report = dict(key=key, notice_kind="FAST_FLOW_FVG", tf=tf,
                           direction=event["side"], level=event["level"], close=event["close"],
-                          confirmation_close_ts=closed, break_ts=closed, flow=flow, origin=origin)
+                          confirmation_close_ts=closed, break_ts=closed, flow=flow, origin=origin,
+                          h1_conflict=h1_conflict)
             out.append(report)
             for leg_break in events[index:]:
                 # A subsequent BOS may supply the imbalance when the first
@@ -146,6 +149,8 @@ def format_watch(pair, event):
         f"CHoCH {event['tf']} além de {price(event['level'])}, "
         f"fechou {price(event['close'])} · {clock(event['break_ts'])}",
     ]
+    if event.get("h1_conflict"):
+        lines.append("H1 em sentido contrário · reação a observar.")
     if "fvg_bottom" in event:
         lines.append(f"FVG do {event['fvg_break_kind']} das {clock(event['fvg_break_ts'])}: "
                      f"{price(event['fvg_bottom'])}–{price(event['fvg_top'])} · "

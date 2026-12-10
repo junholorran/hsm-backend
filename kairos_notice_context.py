@@ -239,6 +239,11 @@ def format_entry_notice(events,now_ts=None):
             typ=str(c.get('liquidity_type') or 'liquidez').replace('LUDO_SWING_LOW','fundo Ludo').replace('LUDO_SWING_HIGH','topo Ludo')
             text=f"💧 Captura: {c.get('liquidity_tf')} {typ} @ {price(c.get('nivel'))}"
         text+=f" · {stamp(c.get('native_capture_confirm_ts'))}"
+        reaction = source.get('reaction') or {}
+        reaction_ts = reaction.get('confirmed_ts')
+        if reaction_ts is not None:
+            label = REACTIONS.get(reaction.get('state'), 'confirmada')
+            text += f" | Reação ({label}): {stamp(reaction_ts)} Portugal"
         if text not in origins:lines.append(text);origins.add(text)
     tf='M15' if parent else e.get('zone_tf','M5')
     lines.append(f"📍 Zona de entrada {tf}: {price(zone['bottom'])}–{price(zone['top'])}")

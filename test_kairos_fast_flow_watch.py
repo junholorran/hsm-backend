@@ -1,16 +1,16 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from kairos_fast_flow_watch import MINUTE, build_events, matching_origin
+from kairos_fast_flow_watch import MINUTE, build_events, format_watch, matching_origin, reaction_liquidity
 
 
 class FastFlowWatchTest(TestCase):
     def events(self, tf, origin, cutoff, *, aligned=True, h1_against=False):
         duration = MINUTE if tf == "M1" else 5 * MINUTE
-        rows = [dict(t=0, h=62, l=61, c=61.5),
-                dict(t=duration, h=61, l=60, c=60),
-                dict(t=2*duration, h=60.5, l=59, c=60),
-                dict(t=3*duration, h=61.1, l=60, c=60.5)]
+        rows = [dict(t=0, o=61, h=62, l=61, c=61.5),
+                dict(t=duration, o=61, h=61, l=60, c=60),
+                dict(t=2*duration, o=60, h=60.5, l=59, c=60),
+                dict(t=3*duration, o=60, h=61.1, l=60, c=60.5)]
         minute = rows if tf == "M1" else [
             dict(t=t, h=62 if t < duration else 60.5, l=60, c=60)
             for t in range(0, cutoff, MINUTE)
@@ -40,6 +40,9 @@ class FastFlowWatchTest(TestCase):
                     self.assertEqual(events[0]["origin"]["tf"], origin)
                     self.assertEqual(events[0]["confirmation_close_ts"], 2*duration)
                     self.assertEqual(events[1]["confirmation_close_ts"], 3*duration)
+                    notice = format_watch("BTCUSD", events[0])
+                    self.assertIn("Varredura nesta reação por confirmar", notice)
+                    self.assertIn("histórico insuficiente", notice)
 
     def test_no_fvg_until_closed_and_no_fresh_notice_after_retest(self):
         first = self.events("M1", "H4", 2*MINUTE)
@@ -69,3 +72,28 @@ class FastFlowWatchTest(TestCase):
         self.assertIsNone(matching_origin(maps, rows, reversal, [bos]))
         zone["state"] = "INVALIDADA"
         self.assertIsNone(matching_origin(maps, rows, reversal, []))
+
+    def test_sweep_must_belong_to_this_reaction_and_reclaim_by_the_break(self):
+        origin = {"touch_close_ts": 2*MINUTE}
+        level = dict(tf="H1", type="EQH", level=62, confirmed_ts=-2*1440*MINUTE)
+        event = dict(side="DOWN", close=61, close_ts=3*MINUTE)
+        rows = [dict(t=0, h=62, c=61), dict(t=MINUTE, h=63, c=62.5),
+                dict(t=2*MINUTE, h=63, c=61), dict(t=3*MINUTE, h=70, c=60)]
+        hit = reaction_liquidity(rows, [level], origin, event)
+        self.assertEqual(hit["sweep_ts"], 2*MINUTE)
+        self.assertEqual(hit["reclaim_ts"], 3*MINUTE)
+        self.assertEqual(hit["extreme"], 63)
+        self.assertIsNone(reaction_liquidity(rows, [dict(level, captured_ts=-1440*MINUTE)], origin, event))
+        self.assertIsNone(reaction_liquidity([dict(rows[0], h=63), *rows[1:]], [level], origin, event))
+        self.assertIsNone(reaction_liquidity(rows, [dict(level, confirmed_ts=3*MINUTE)], origin, event))
+        self.assertIsNone(reaction_liquidity(rows, [level], origin, dict(event, close=62.5)))
+
+    def test_buy_side_uses_a_swept_low_and_close_back_above(self):
+        origin = {"touch_close_ts": 2*MINUTE}
+        level = dict(tf="D1", type="PDL", level=62, confirmed_ts=0)
+        event = dict(side="UP", close=63, close_ts=2*MINUTE)
+        rows = [dict(t=0, l=62, c=63), dict(t=MINUTE, l=61, c=63)]
+        hit = reaction_liquidity(rows, [level], origin, event)
+        self.assertEqual(hit["sweep_ts"], hit["reclaim_ts"])
+        self.assertEqual(hit["extreme"], 61)
+

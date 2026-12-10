@@ -1,5 +1,6 @@
 """Early Ludo reversal notices on closed M1/M5 after a native HTF zone touch."""
 import os
+from bisect import bisect_left
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -19,6 +20,7 @@ TOUCH_WINDOW = 240 * MINUTE
 RETRY_WINDOW = 15 * MINUTE
 HIGH_LEVELS = {"PMH", "PWH", "PDH", "EQH", "SWING_HIGH", "LUDO_SWING_HIGH"}
 LOW_LEVELS = {"PML", "PWL", "PDL", "EQL", "SWING_LOW", "LUDO_SWING_LOW"}
+BREAK_PERIODS = {"M1": MINUTE, "M5": 5 * MINUTE, "M15": 15 * MINUTE}
 
 
 def enabled():
@@ -103,27 +105,195 @@ def reaction_liquidity(minute, levels, origin, event):
     return max(matches, key=lambda x: (x["sweep_ts"], FLOW.get(x["tf"], 0)), default=None)
 
 
+def live_rejections(maps, candles, minute, levels, cutoff):
+    """Track first breaches and closing reclaims of levels known before the breach."""
+    starts = [c["t"] for c in minute]
+    since = cutoff - TOUCH_WINDOW - RETRY_WINDOW
+    references = list(levels)
+    for hour in candles.get("H1", []):
+        known = hour["t"] + FLOW["H1"]
+        if known + FLOW["H1"] <= since or known >= cutoff:
+            continue
+        references.extend(
+            dict(tf="H1", type=kind, level=hour[field], confirmed_ts=known,
+                 expires_ts=known + FLOW["H1"])
+            for kind, field in (("H1_HIGH", "h"), ("H1_LOW", "l"))
+        )
+    episodes = {}
+    for ref in references:
+        tf, kind = ref.get("tf"), ref.get("type")
+        known, level = ref.get("confirmed_ts"), ref.get("level")
+        if tf not in (*ORIGINS, "MN", "M15") or known is None or level is None:
+            continue
+        if kind in HIGH_LEVELS or kind == "H1_HIGH":
+            side = "DOWN"
+        elif kind in LOW_LEVELS or kind == "H1_LOW":
+            side = "UP"
+        else:
+            continue
+        is_sale = side == "DOWN"
+        expiry = ref.get("expires_ts", cutoff)
+        captured = ref.get("captured_ts")
+        if captured is not None:
+            capture_tf = ref.get("captured_tf") or tf
+            capture_end = ref.get("capture_confirm_ts") or captured + FLOW.get(capture_tf, 15 * MINUTE)
+            if capture_end <= starts[0]:
+                continue
+        if known < starts[0] and (minute[0]["o"] > level if is_sale else minute[0]["o"] < level):
+            continue
+        breach, extreme = None, None
+        for i in range(bisect_left(starts, known), len(minute)):
+            bar = minute[i]
+            if bar["t"] >= expiry:
+                break
+            edge = bar["h"] if is_sale else bar["l"]
+            beyond = edge > level if is_sale else edge < level
+            if beyond:
+                if breach is None:
+                    breach = bar["t"] + MINUTE
+                if extreme is None or (edge > extreme if is_sale else edge < extreme):
+                    extreme = edge
+            reclaimed = bar["c"] < level if is_sale else bar["c"] > level
+            if breach is None or not reclaimed:
+                continue
+            confirmed = bar["t"] + MINUTE
+            if confirmed >= since and confirmed - breach <= TOUCH_WINDOW:
+                liquidity = dict(tf=tf, tipo=kind, level=level, extreme=extreme,
+                                 sweep_ts=breach,
+                                 reclaim_ts=confirmed, reclaim_close=bar["c"])
+                episodes.setdefault((side, confirmed), []).append(liquidity)
+            break
+    for (side, confirmed), references in sorted(episodes.items(), key=lambda item: item[0][1]):
+        origin = matching_origin(maps, minute, dict(side=side, open_ts=confirmed), [])
+        eligible = [ref for ref in references if origin or (
+            ref["tf"] != "M15" and ref["tipo"] not in ("H1_HIGH", "H1_LOW"))]
+        if eligible:
+            liquidity = max(eligible, key=lambda r: (r["tf"] == "MN", FLOW.get(r["tf"], 0),
+                            r["tipo"] in ("EQH", "EQL"), abs(r["extreme"] - r["level"])))
+            yield dict(direction=side, origin=origin, liquidity=liquidity,
+                       episode_id=f"{side}|{confirmed}", confirmation_close_ts=confirmed)
+
+
+def break_fvg(rows, leg_break, minute, duration):
+    i = leg_break["index"]
+    if not 0 < i < len(rows) - 1:
+        return None
+    first, _, third = rows[i-1:i+2]
+    up = leg_break["side"] == "UP"
+    bottom, top = (first["h"], third["l"]) if up else (third["h"], first["l"])
+    if bottom >= top:
+        return None
+    ready = third["t"] + duration
+    protected = leg_break["opposite_level"]
+    for bar in minute:
+        if bar["t"] < ready:
+            continue
+        if bar["h"] >= bottom and bar["l"] <= top:
+            return None
+        if (bar["l"] <= protected if up else bar["h"] >= protected):
+            return None
+    return dict(confirmation_close_ts=ready, fvg_bottom=bottom, fvg_top=top,
+                protection=protected, fvg_break_kind=leg_break["kind"],
+                fvg_break_ts=leg_break["close_ts"])
+
+
+def liquidity_notices(maps, candles, minute, levels, structures, cutoff):
+    """Observe one sequence per rejection and follow its first shift and strong BOS."""
+    timeline = [(e["confirmation_close_ts"], 0, e, None)
+                for e in live_rejections(maps, candles, minute, levels, cutoff)]
+    for tf, (rows, events) in structures.items():
+        timeline.extend((e["close_ts"], BREAK_PERIODS[tf], e, tf) for e in events
+                        if e["close_ts"] >= cutoff - TOUCH_WINDOW - RETRY_WINDOW)
+    active = {}
+    notices = []
+    for ts, period, event, tf in sorted(timeline, key=lambda item: item[:2]):
+        if tf is None:
+            side = event["direction"]
+            episode = dict(event, notice_kind="FAST_FLOW_FVG",
+                           key=f"FAST_REJECTION|{event['episode_id']}", tf="M1", stage="REJECTION")
+            active[side] = (episode, {})
+            notices.append(episode)
+            continue
+        side = event["side"]
+        opposite = "UP" if side == "DOWN" else "DOWN"
+        # A reversal on the same timeframe ends its previous leg.
+        if event["kind"] == "CHoCH" and opposite in active:
+            opposite_stages = active[opposite][1]
+            if tf in opposite_stages:
+                opposite_stages[tf] = "ENDED"
+        if side not in active:
+            continue
+        episode, stages = active[side]
+        age = ts - episode["confirmation_close_ts"]
+        level = episode["liquidity"]["level"]
+        reclaimed = event["close"] < level if side == "DOWN" else event["close"] > level
+        if not 0 <= age <= TOUCH_WINDOW or not reclaimed:
+            continue
+        rows, _ = structures[tf]
+        if event["kind"] == "CHoCH" and tf not in stages:
+            stage = "CONFIRMATION" if stages else "SHIFT"
+            stages[tf] = "SHIFT"
+        elif event["kind"] == "BOS" and stages.get(tf) == "SHIFT":
+            stage = "CONTINUATION"
+        else:
+            continue
+        displacement = _metrics(rows, event["index"], side, period)["experimental_balanced"]
+        if stage == "CONTINUATION":
+            if displacement is not True:
+                continue
+            stages[tf] = "CONTINUATION"
+        report = dict(episode, stage=stage, tf=tf, key=f"{episode['key']}|{stage}|{tf}",
+                      break_kind=event["kind"], level=event["level"], close=event["close"],
+                      confirmation_close_ts=ts, break_ts=ts, displacement=displacement)
+        notices.append(report)
+        if displacement is True and (zone := break_fvg(rows, event, minute, period)):
+            notices.append(dict(report, **zone, key=report["key"] + "|ZONE"))
+    return [e for e in notices if e["confirmation_close_ts"] >= cutoff - RETRY_WINDOW]
+
+
 def build_events(maps, candles, cutoff, liquidity_levels=()):
     """Emit context/zone stages, using only data known at each break."""
     out = []
     minute = [c for c in candles.get("M1", []) if c["t"] + MINUTE <= cutoff]
     if not minute or minute[-1]["t"] + MINUTE != cutoff:
         return out
-    if structure_snapshot(minute, MINUTE, cutoff)["status"] != "OK":
+    minute_structure = structure_snapshot(minute, MINUTE, cutoff)
+    if minute_structure["status"] != "OK":
         return out
-    for tf, duration in (("M1", MINUTE), ("M5", 5 * MINUTE)):
+    structures = {}
+    for tf, duration in BREAK_PERIODS.items():
         rows = [c for c in candles.get(tf, []) if c["t"] + duration <= cutoff]
         if not rows or rows[-1]["t"] + duration != cutoff // duration * duration:
             continue
-        events = structure_snapshot(rows, duration, cutoff)["events"]
-        for index, event in enumerate(events):
-            closed = event["close_ts"]
-            if event["kind"] != "CHoCH" or closed < cutoff - RETRY_WINDOW:
-                continue
+        structure = minute_structure if tf == "M1" else structure_snapshot(rows, duration, cutoff)
+        events = structure["events"]
+        structures[tf] = rows, events
+    episodes = liquidity_notices(maps, candles, minute, liquidity_levels, structures, cutoff)
+    flow_by_close = {}
+
+    def flow_at(closed):
+        if closed not in flow_by_close:
             flow = {}
             for higher, period in FLOW.items():
                 state = structure_snapshot(candles.get(higher, []), period, closed)["state"]
                 flow[higher] = state["direction"] if state else None
+            flow_by_close[closed] = flow
+        return flow_by_close[closed]
+
+    for episode in episodes:
+        episode["flow"] = flow_at(episode.get("break_ts", episode["confirmation_close_ts"]))
+    out.extend(episodes)
+    episode_breaks = {(e["tf"], e.get("break_ts")) for e in episodes if "fvg_bottom" not in e}
+    episode_zones = {(e["tf"], e["fvg_break_ts"]) for e in episodes if "fvg_bottom" in e}
+    for tf, (rows, events) in structures.items():
+        if tf == "M15":
+            continue
+        duration = BREAK_PERIODS[tf]
+        for index, event in enumerate(events):
+            closed = event["close_ts"]
+            if event["kind"] != "CHoCH" or closed < cutoff - RETRY_WINDOW:
+                continue
+            flow = flow_at(closed)
             side = event["side"]
             if any(flow[higher] != side for higher in ("D1", "H4")) or flow["H1"] not in ("UP", "DOWN"):
                 continue
@@ -139,7 +309,8 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                           direction=event["side"], level=event["level"], close=event["close"],
                           confirmation_close_ts=closed, break_ts=closed, flow=flow, origin=origin,
                           h1_conflict=h1_conflict, liquidity=liquidity, displacement=displacement)
-            out.append(report)
+            if (tf, closed) not in episode_breaks:
+                out.append(report)
             for leg_break in events[index:]:
                 # A subsequent BOS may supply the imbalance when the first
                 # CHoCH left none, while structure is still in the same leg.
@@ -155,19 +326,10 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                     bottom, top = third["h"], first["l"]
                 if bottom >= top:
                     continue
-                ready = third["t"] + duration
-                visited = any(c["t"] >= ready and c["h"] >= bottom and c["l"] <= top
-                              for c in minute)
-                protected = leg_break["opposite_level"]
-                failed = any(c["t"] >= ready and
-                             (c["l"] <= protected if event["side"] == "UP" else c["h"] >= protected)
-                             for c in minute)
-                if not visited and not failed:
-                    out.append(dict(report, key=key+"|ZONE",
-                                    confirmation_close_ts=ready,
-                                    fvg_bottom=bottom, fvg_top=top,
-                                    protection=protected, fvg_break_kind=leg_break["kind"],
-                                    fvg_break_ts=leg_break["close_ts"]))
+                zone = break_fvg(rows, leg_break, minute, duration)
+                leg_key = tf, leg_break["close_ts"]
+                if zone and leg_key not in episode_zones and leg_key not in episode_breaks:
+                    out.append(dict(report, **zone, key=key + "|ZONE"))
                 break
     return sorted(out, key=lambda e: e["confirmation_close_ts"])
 
@@ -178,33 +340,50 @@ def format_watch(pair, event):
         return f"{value:.8f}".rstrip("0").rstrip(".").replace(".", ",")
     up = event["direction"] == "UP"
     origin = event["origin"]
+    stage = event.get("stage")
+    title = {"REJECTION": "VARREDURA COM REJEIÇÃO", "CONFIRMATION": "CONFIRMAÇÃO DA VIRADA",
+             "CONTINUATION": "CONTINUAÇÃO COM DESLOCAMENTO"}.get(stage, "PRIMEIRA VIRADA")
+    if "fvg_bottom" in event:
+        title = "FVG PARA RETESTE"
     lines = [
-        f"🔎 KAIROS | {'FVG PARA RETESTE' if 'fvg_bottom' in event else 'PRIMEIRA VIRADA'} {event['tf']}",
+        f"🔎 KAIROS | {title} {event['tf']}",
         f"{pair} · {'COMPRA' if up else 'VENDA'} EM OBSERVAÇÃO",
-        f"Toque {origin['tf']} {origin['tipo'].split('_')[0]} "
-        f"{price(origin['bottom'])}–{price(origin['top'])} · {clock(origin['touch_close_ts'])}",
-        "Fluxo " + " | ".join(f"{tf} { {'UP':'↑','DOWN':'↓'}.get(side,'↔')}"
-                             for tf, side in event["flow"].items()),
-        f"CHoCH {event['tf']} além de {price(event['level'])}, "
-        f"fechou {price(event['close'])} · {clock(event['break_ts'])}",
     ]
+    if origin:
+        lines.append(f"Toque {origin['tf']} {origin['tipo'].split('_')[0]} "
+                     f"{price(origin['bottom'])}–{price(origin['top'])} · {clock(origin['touch_close_ts'])}")
+    if event.get("flow"):
+        lines.append("Fluxo " + " | ".join(f"{tf} { {'UP':'↑','DOWN':'↓'}.get(side,'↔')}"
+                                         for tf, side in event["flow"].items()))
     if event.get("h1_conflict"):
         lines.append("H1 em sentido contrário · reação a observar.")
     liquidity = event.get("liquidity")
     if liquidity:
-        lines.append(f"💧 Varredura {liquidity['tf']} {liquidity['tipo']} @ {price(liquidity['level'])} · "
-                     f"pavio {price(liquidity['extreme'])} às {clock(liquidity['sweep_ts'])} · "
-                     f"fechou de volta às {clock(liquidity['reclaim_ts'])}")
+        kind = {"H1_HIGH": "máxima da hora anterior", "H1_LOW": "mínima da hora anterior"}.get(
+            liquidity["tipo"], f"{liquidity['tf']} {liquidity['tipo']}")
+        closing = liquidity.get("reclaim_close")
+        close_detail = f" em {price(closing)}" if closing is not None else ""
+        lines.append(f"💧 Varredura {kind} @ {price(liquidity['level'])} · "
+                     f"extremo {price(liquidity['extreme'])} · "
+                     f"fechou de volta{close_detail} às {clock(liquidity['reclaim_ts'])}")
     else:
         lines.append("💧 Varredura nesta reação por confirmar.")
-    displacement = {True: "confirmado", False: "abaixo do critério",
-                    None: "histórico insuficiente"}[event.get("displacement")]
-    lines.append(f"Deslocamento do CHoCH {event['tf']} · {displacement}")
+    if stage == "REJECTION":
+        lines.append("Aguardar a primeira quebra de estrutura.")
+    else:
+        break_kind = event.get("break_kind", "CHoCH")
+        lines.append(f"{break_kind} {event['tf']} além de {price(event['level'])}, "
+                     f"fechou {price(event['close'])} · {clock(event['break_ts'])}")
+        displacement = {True: "confirmado", False: "abaixo do critério",
+                        None: "histórico insuficiente"}[event.get("displacement")]
+        lines.append(f"Deslocamento do {break_kind} {event['tf']} · {displacement}")
     if "fvg_bottom" in event:
         lines.append(f"FVG do {event['fvg_break_kind']} das {clock(event['fvg_break_ts'])}: "
                      f"{price(event['fvg_bottom'])}–{price(event['fvg_top'])} · "
                      f"proteção de referência {price(event['protection'])} · aguardar reteste")
-    else:
+    elif stage and stage != "REJECTION" and event.get("displacement") is not True:
+        lines.append("Aguardar deslocamento.")
+    elif stage != "REJECTION":
         lines.append("Aguardar FVG da quebra e reteste.")
     return "\n".join(lines + ["CONTEXTO · SEM ORDEM · DEMO / MANUAL"])
 

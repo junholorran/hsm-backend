@@ -3537,12 +3537,13 @@ def _kairos_scan_latest_closed(pair, observed_ts, phase_state):
         try:
             result=ludo_snapshot(pair,tf_map,cutoff,sys.modules[__name__])
             result.update(base_audit)
+            fast_liquidity = result.pop('_fast_flow_liquidity_levels', [])
             if fast_watch_enabled():
                 try:
                     from kairos_fast_flow_watch import build_events
                     fast_map = dict(tf_map, M1=fast_minutes)
                     maps = _kairos_build_mtf_map(tf_map)
-                    result['htf_fvg_structure_events'].extend(build_events(maps, fast_map, fast_cutoff))
+                    result['htf_fvg_structure_events'].extend(build_events(maps, fast_map, fast_cutoff, fast_liquidity))
                 except Exception as fast_exc:
                     print(f'[KAIROS_FAST_FLOW] pair={pair} error={type(fast_exc).__name__}',flush=True)
             return result

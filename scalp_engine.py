@@ -3457,6 +3457,8 @@ def _kairos_snapshot_freshness(tf_map, cutoff):
 def _kairos_scan_latest_closed(pair, observed_ts, phase_state):
     """Forward snapshot: one decision evaluation, same native history and closed clock."""
     cutoff=int(observed_ts)//300000*300000
+    from kairos_fast_flow_watch import enabled as fast_watch_enabled
+    fast_cutoff = int(observed_ts) // 60000 * 60000 if fast_watch_enabled() else cutoff
     symbol=pair.upper().replace('USD','USDT')
     specs={'MN':('M',3650),'W1':('W',901),'D1':('D',261),'H4':('240',121),
            'H1':('60',36),'M30':('30',19),'M15':('15',10),'M5':('5',5),'M1':('1',2)}
@@ -3469,12 +3471,15 @@ def _kairos_scan_latest_closed(pair, observed_ts, phase_state):
     except (TypeError, ValueError):
         fetch_supports_audit = False
     for tf,(iv,days) in specs.items():
+        fetch_cutoff = fast_cutoff if tf == 'M1' else cutoff
         if fetch_supports_audit:
-            raw=_fetch_bybit_klines_historico(symbol,iv,days,fim_ts_ms=cutoff,audit_metrics=fetch_audit[tf])
+            raw=_fetch_bybit_klines_historico(symbol,iv,days,fim_ts_ms=fetch_cutoff,audit_metrics=fetch_audit[tf])
         else:
-            raw=_fetch_bybit_klines_historico(symbol,iv,days,fim_ts_ms=cutoff)
+            raw=_fetch_bybit_klines_historico(symbol,iv,days,fim_ts_ms=fetch_cutoff)
         clean,validation[tf]=_validar_e_limpar_candles(raw,iv)
         tf_map[tf]=_kairos_candles_fechados_ate(clean,iv,cutoff)
+        if tf == 'M1':
+            fast_minutes = _kairos_candles_fechados_ate(clean,iv,fast_cutoff)
     candles_audit = {
         tf: {
             'candles_brutos': validation[tf].get('candles_brutos', 0),
@@ -3532,6 +3537,14 @@ def _kairos_scan_latest_closed(pair, observed_ts, phase_state):
         try:
             result=ludo_snapshot(pair,tf_map,cutoff,sys.modules[__name__])
             result.update(base_audit)
+            if fast_watch_enabled():
+                try:
+                    from kairos_fast_flow_watch import build_events
+                    fast_map = dict(tf_map, M1=fast_minutes)
+                    maps = _kairos_build_mtf_map(tf_map)
+                    result['htf_fvg_structure_events'].extend(build_events(maps, fast_map, fast_cutoff))
+                except Exception as fast_exc:
+                    print(f'[KAIROS_FAST_FLOW] pair={pair} error={type(fast_exc).__name__}',flush=True)
             return result
         except Exception as ludo_exc:
             print(f'[KAIROS_ENTRY_MODEL] provider error pair={pair}: {type(ludo_exc).__name__}',flush=True)

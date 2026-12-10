@@ -140,6 +140,7 @@ def snapshot(pair, tf_map, cutoff, engine):
     watch_events=[e for e in watch_events if e['confirmation_close_ts']!=confirmed]
     report = dict(pair=pair, scan_mode='LATEST_CLOSED_SNAPSHOT', evaluations=1,
         htf_fvg_structure_events=watch_events,
+        _fast_flow_liquidity_levels=liquidity_levels,
         htf_fvg_touch_events=touch_events,
         entry_structure_model='LUDO', daily_brief=daily, cutoff_ts=cutoff,
         causal_policy_version=chains.CAUSAL_POLICY_VERSION,

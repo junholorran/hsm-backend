@@ -1,7 +1,10 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from kairos_fast_flow_watch import MINUTE, build_events, format_watch, matching_origin, reaction_liquidity
+from kairos_fast_flow_watch import (
+    MINUTE, build_events, format_watch, liquidity_notices, live_rejections,
+    matching_origin, reaction_liquidity,
+)
 
 
 class FastFlowWatchTest(TestCase):
@@ -19,7 +22,7 @@ class FastFlowWatchTest(TestCase):
                            side="DOWN", level=61, close=60, opposite_level=62,
                            index=1)
         bars = {"M1": minute, tf: rows,
-                **{name: [{"higher": name}] for name in ("W1", "D1", "H4", "H1")}}
+                **{name: [{"higher": name, "t": 0}] for name in ("W1", "D1", "H4", "H1")}}
         zone = dict(tipo="FVG_bearish", state="TOCADA", ludo_fvg=True,
                     bottom=61, top=63, created_ts=-604800000)
         with patch("kairos_fast_flow_watch.structure_snapshot") as snapshot:
@@ -96,4 +99,44 @@ class FastFlowWatchTest(TestCase):
         hit = reaction_liquidity(rows, [level], origin, event)
         self.assertEqual(hit["sweep_ts"], hit["reclaim_ts"])
         self.assertEqual(hit["extreme"], 61)
+
+    def test_rejection_uses_first_closed_reclaim_and_excludes_consumed_levels(self):
+        minute = [
+            dict(t=0, o=60, h=63, l=60, c=62.5),
+            dict(t=MINUTE, o=62.5, h=64, l=60, c=61),
+        ]
+        level = dict(tf="H4", type="EQH", level=62, confirmed_ts=0)
+        self.assertEqual(list(live_rejections({}, {}, minute[:1], [level], MINUTE)), [])
+        outcomes = list(live_rejections({}, {}, minute, [level], 2*MINUTE))
+        notice = outcomes[0]["liquidity"]
+        self.assertEqual(notice["reclaim_ts"], 2*MINUTE)
+        self.assertEqual(notice["reclaim_close"], 61)
+        self.assertEqual(notice["sweep_ts"], MINUTE)
+        self.assertEqual(notice["extreme"], 64)
+        stale = dict(level, confirmed_ts=-10*MINUTE, captured_ts=-10*MINUTE,
+                     capture_confirm_ts=-9*MINUTE)
+        future = dict(level, confirmed_ts=2*MINUTE)
+        self.assertEqual(list(live_rejections({}, {}, minute, [stale, future], 2*MINUTE)), [])
+
+    def test_shift_and_strong_continuation_share_rejection_episode(self):
+        minute = [
+            dict(t=i*MINUTE, o=60, h=63 if i == 0 else 61, l=59, c=60)
+            for i in range(5)
+        ]
+        events = [
+            dict(kind="BOS", side="DOWN", index=1, close_ts=2*MINUTE, level=60, close=59),
+            dict(kind="CHoCH", side="DOWN", index=2, close_ts=3*MINUTE, level=59, close=58),
+            dict(kind="BOS", side="DOWN", index=3, close_ts=4*MINUTE, level=58, close=57),
+            dict(kind="BOS", side="DOWN", index=4, close_ts=5*MINUTE, level=57, close=56),
+        ]
+        level = dict(tf="H4", type="EQH", level=62, confirmed_ts=0)
+        with patch("kairos_fast_flow_watch._metrics", side_effect=lambda rows, i, side, period: {
+            "experimental_balanced": i == 4,
+        }):
+            notices = liquidity_notices({}, {}, minute, [level], {"M1": (minute, events)}, 5*MINUTE)
+        self.assertEqual([e["stage"] for e in notices], ["REJECTION", "SHIFT", "CONTINUATION"])
+        self.assertEqual([e["confirmation_close_ts"] for e in notices], [MINUTE, 3*MINUTE, 5*MINUTE])
+        self.assertEqual(len({e["episode_id"] for e in notices}), 1)
+        self.assertEqual(len({e["key"] for e in notices}), 3)
+        self.assertIn("CONTINUAÇÃO COM DESLOCAMENTO", format_watch("BTCUSD", notices[-1]))
 

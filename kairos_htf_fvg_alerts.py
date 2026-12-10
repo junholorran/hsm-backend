@@ -111,6 +111,9 @@ def build_touch_events(maps, m5_candle, touch_close_ts, liquidity_levels=None, m
 
 
 def format_fvg_touch_message(pair,event):
+    if event.get("notice_kind") == "FAST_FLOW_FVG":
+        from kairos_fast_flow_watch import format_watch
+        return format_watch(pair, event)
     if event.get("notice_kind")=="HTF_FVG_M15_STRUCTURE":
         from kairos_htf_fvg_watch import format_structure_watch
         return format_structure_watch(pair,event)

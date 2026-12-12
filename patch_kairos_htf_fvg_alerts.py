@@ -48,7 +48,16 @@ def _kairos_deliver_fvg_once(pair, event, message):
                     return False
                 conn.execute("UPDATE kairos_fvg_delivery SET status='DELIVERED' WHERE pair=? AND event_key=?", (pair,event['key']))
                 status='DELIVERED'
-        print(f"[KAIROS_FVG] {status} pair={pair} tf={event.get('tf')} type={event.get('tipo')} zone={event.get('bottom')}-{event.get('top')} touch_ts={event.get('touch_close_ts')}", flush=True)
+        bottom = event.get('fvg_bottom', event.get('bottom'))
+        top = event.get('fvg_top', event.get('top'))
+        detail = ''
+        if event.get('notice_kind') == 'FAST_FLOW_FVG' and event.get('tf') in ('M1', 'M5'):
+            from kairos_fast_flow_watch import scalp_plan_requirements
+            missing = scalp_plan_requirements(event)
+            detail = (f" scalp_plan={not missing} missing={missing!r}"
+                      f" break_level={event.get('fvg_break_level', event.get('level'))}"
+                      f" ready_ts={event.get('confirmation_close_ts')} stop={event.get('protection')}")
+        print(f"[KAIROS_FVG] {status} pair={pair} tf={event.get('tf')} type={event.get('tipo')} zone={bottom}-{top} touch_ts={event.get('touch_close_ts')}{detail}", flush=True)
         return True
     except Exception as exc:
         print(f"[KAIROS_FVG] delivery/storage error pair={pair}: {exc}", flush=True)

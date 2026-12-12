@@ -184,7 +184,9 @@ def break_fvg(rows, leg_break, minute, duration):
     if bottom >= top:
         return None
     ready = third["t"] + duration
-    protected = leg_break["opposite_level"]
+    protected = leg_break.get("opposite_level")
+    if protected is None or (protected >= bottom if up else protected <= top):
+        return None
     for bar in minute:
         if bar["t"] < ready:
             continue
@@ -194,7 +196,9 @@ def break_fvg(rows, leg_break, minute, duration):
             return None
     return dict(confirmation_close_ts=ready, fvg_bottom=bottom, fvg_top=top,
                 protection=protected, fvg_break_kind=leg_break["kind"],
-                fvg_break_ts=leg_break["close_ts"])
+                fvg_break_ts=leg_break["close_ts"], fvg_break_level=leg_break["level"],
+                fvg_break_close=leg_break["close"], fvg_displacement=_metrics(
+                    rows, i, leg_break["side"], duration)["experimental_balanced"])
 
 
 def liquidity_notices(maps, candles, minute, levels, structures, cutoff):
@@ -335,6 +339,20 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
     return sorted(out, key=lambda e: e["confirmation_close_ts"])
 
 
+def scalp_plan_requirements(event):
+    liquidity = event.get("liquidity") or {}
+    missing = []
+    if liquidity.get("tf") not in (*ORIGINS, "MN") or liquidity.get("tipo") not in HIGH_LEVELS | LOW_LEVELS:
+        missing.append("varredura e rejeição de liquidez estrutural H1 ou superior")
+    if (event.get("flow") or {}).get("H1") != event["direction"]:
+        missing.append("estrutura H1 alinhada")
+    if "fvg_bottom" not in event:
+        missing.append("FVG causal fresco com stop estrutural")
+    elif event.get("fvg_displacement") is not True:
+        missing.append("deslocamento na quebra que formou o FVG")
+    return missing
+
+
 def format_watch(pair, event):
     clock = lambda t: datetime.fromtimestamp(t/1000, ZoneInfo("Europe/Lisbon")).strftime("%d/%m %H:%M")
     def price(value):
@@ -346,9 +364,11 @@ def format_watch(pair, event):
              "CONTINUATION": "CONTINUAÇÃO COM DESLOCAMENTO"}.get(stage, "PRIMEIRA VIRADA")
     if "fvg_bottom" in event:
         title = "FVG PARA RETESTE"
+    missing = scalp_plan_requirements(event) if event["tf"] in ("M1", "M5") else None
+    plan = missing == []
     lines = [
-        f"🔎 KAIROS | {title} {event['tf']}",
-        f"{pair} · {'COMPRA' if up else 'VENDA'} EM OBSERVAÇÃO",
+        f"🎯 KAIROS | PLANO SCALP {event['tf']}" if plan else f"🔎 KAIROS | {title} {event['tf']}",
+        f"{pair} · {'COMPRA' if up else 'VENDA'}" + ("" if plan else " EM OBSERVAÇÃO"),
     ]
     if origin:
         lines.append(f"Toque {origin['tf']} {origin['tipo'].split('_')[0]} "
@@ -379,12 +399,21 @@ def format_watch(pair, event):
                         None: "histórico insuficiente"}[event.get("displacement")]
         lines.append(f"Deslocamento do {break_kind} {event['tf']} · {displacement}")
     if "fvg_bottom" in event:
-        lines.append(f"FVG do {event['fvg_break_kind']} das {clock(event['fvg_break_ts'])}: "
+        lines.append(f"FVG do {event['fvg_break_kind']} além de {price(event['fvg_break_level'])}, "
+                     f"fechou {price(event['fvg_break_close'])} às {clock(event['fvg_break_ts'])}: "
                      f"{price(event['fvg_bottom'])}–{price(event['fvg_top'])} · "
                      f"proteção de referência {price(event['protection'])} · aguardar reteste")
     elif stage and stage != "REJECTION" and event.get("displacement") is not True:
         lines.append("Aguardar deslocamento.")
     elif stage != "REJECTION":
         lines.append("Aguardar FVG da quebra e reteste.")
+    if plan:
+        entry = event["fvg_top"] if up else event["fvg_bottom"]
+        stop = event["protection"]
+        target = entry + (entry - stop)
+        lines.append(f"Entrada limite de referência {price(entry)} · stop estrutural {price(stop)} · alvo 1R {price(target)}")
+        return "\n".join(lines + ["PLANO DISPONÍVEL · AGUARDAR RETESTE · DEMO / MANUAL"])
+    if missing:
+        lines.append("Falta para plano scalp: " + " / ".join(missing) + ".")
     return "\n".join(lines + ["CONTEXTO · SEM ORDEM · DEMO / MANUAL"])
 

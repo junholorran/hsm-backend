@@ -53,6 +53,25 @@ class FastFlowWatchTest(TestCase):
         self.assertNotIn("fvg_bottom", first[0])
         self.assertEqual(self.events("M1", "H4", 4*MINUTE), first)
 
+    def test_visible_scalp_plan_requires_structural_liquidity_and_causal_displacement(self):
+        _, zone = self.events("M1", "H4", 3*MINUTE)
+        liquidity = dict(tf="H1", tipo="EQH", level=62, extreme=63, reclaim_ts=MINUTE)
+        event = dict(zone, liquidity=liquidity, displacement=False, fvg_displacement=True)
+        notice = format_watch("SOLUSD", event)
+        self.assertIn("PLANO SCALP M1", notice)
+        self.assertIn("Entrada limite de referência 60,5 · stop estrutural 62 · alvo 1R 59", notice)
+        self.assertIn("AGUARDAR RETESTE", notice)
+        for override in (
+            dict(liquidity=dict(liquidity, tf="M15")),
+            dict(fvg_displacement=False),
+            dict(flow=dict(event["flow"], H1="UP")),
+        ):
+            with self.subTest(override=override):
+                context = format_watch("SOLUSD", dict(event, **override))
+                self.assertIn("Falta para plano scalp", context)
+                self.assertIn("SEM ORDEM", context)
+                self.assertNotIn("PLANO SCALP", context)
+
     def test_conflicting_flow_blocks_notice(self):
         self.assertEqual(self.events("M1", "H4", 3*MINUTE, aligned=False), [])
 

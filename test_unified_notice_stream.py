@@ -45,7 +45,7 @@ def test_new_fvg_update_includes_previous_liquidity_with_own_confirmation_time()
     assert 'uma única cadeia' not in text
 
 
-def test_live_radar_goes_to_durable_outbox_not_parallel_sender(tmp_path,monkeypatch):
+def test_live_radar_is_recorded_without_a_telegram_push(tmp_path,monkeypatch):
     monkeypatch.setenv('KAIROS_ENTRY_STRUCTURE','LUDO');path=str(tmp_path/'out.db')
     tf={'M15':bars(M15,M15),'M5':bars(M15,M5)}
     chains.scan('BTCUSD',tf,M15,{},Engine,path)
@@ -61,7 +61,11 @@ def test_live_radar_goes_to_durable_outbox_not_parallel_sender(tmp_path,monkeypa
     assert again['events']==0
     sent=[]
     assert chains.deliver('BTCUSD',lambda s:sent.append(s) or True,path)
-    assert len(sent)==1 and '80611,70' in html.unescape(sent[0])
+    assert sent == []
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT ack FROM chain_outbox').fetchone() == (2,)
+        context = json.loads(db.execute('SELECT payload FROM chain_notice_context').fetchone()[0])
+        assert context['liquidity']['H1']['level'] == 80611.7
 
 
 def test_rollout_seeds_context_without_resending_old_radar(tmp_path,monkeypatch):

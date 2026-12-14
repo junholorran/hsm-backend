@@ -30,12 +30,16 @@ def patch_app_source(source):
 
 def _kairos_deliver_fvg_once(pair, event, message):
     """Persist one alert per real HTF FVG zone; never changes trading state."""
+    missing = None
+    if event.get('notice_kind') == 'FAST_FLOW_FVG' and event.get('tf') in ('M1', 'M5'):
+        from kairos_fast_flow_watch import scalp_plan_requirements
+        missing = scalp_plan_requirements(event)
     try:
         with sqlite3.connect(DB_FILE, timeout=15) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS kairos_fvg_delivery (pair TEXT NOT NULL, event_key TEXT NOT NULL, touch_ts INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY (pair,event_key))")
             conn.execute('BEGIN IMMEDIATE')
             row=conn.execute('SELECT status FROM kairos_fvg_delivery WHERE pair=? AND event_key=?', (pair,event['key'])).fetchone()
-            if row and row[0] in ('DELIVERED','PRE_BOOT_BASELINE'):
+            if row and row[0] in ('DELIVERED','PRE_BOOT_BASELINE','CONTEXT_ONLY'):
                 return True
             touch_ts=int(event.get('confirmation_close_ts') or event['touch_close_ts'])
             if not row and touch_ts < _KAIROS_LIVE_STARTED_TS:
@@ -44,16 +48,15 @@ def _kairos_deliver_fvg_once(pair, event, message):
             else:
                 if not row:
                     conn.execute('INSERT INTO kairos_fvg_delivery VALUES (?,?,?,?)', (pair,event['key'],touch_ts,'PENDING'))
-                if not send_telegram(message):
+                status = 'CONTEXT_ONLY' if missing else 'DELIVERED'
+                if not missing and not send_telegram(message):
                     return False
-                conn.execute("UPDATE kairos_fvg_delivery SET status='DELIVERED' WHERE pair=? AND event_key=?", (pair,event['key']))
-                status='DELIVERED'
+                conn.execute("UPDATE kairos_fvg_delivery SET status=? WHERE pair=? AND event_key=?",
+                             (status, pair, event['key']))
         bottom = event.get('fvg_bottom', event.get('bottom'))
         top = event.get('fvg_top', event.get('top'))
         detail = ''
-        if event.get('notice_kind') == 'FAST_FLOW_FVG' and event.get('tf') in ('M1', 'M5'):
-            from kairos_fast_flow_watch import scalp_plan_requirements
-            missing = scalp_plan_requirements(event)
+        if missing is not None:
             detail = (f" scalp_plan={not missing} missing={missing!r}"
                       f" break_level={event.get('fvg_break_level', event.get('level'))}"
                       f" ready_ts={event.get('confirmation_close_ts')} stop={event.get('protection')}")

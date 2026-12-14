@@ -17,3 +17,31 @@ def test_app_patch_adds_separate_fvg_delivery_without_replacing_liquidity():
     assert '_kairos_send_fvg_events' in patched
     assert 'kairos_fvg_delivery' in patched
     assert 'format_fvg_touch_message' in patched
+
+
+def test_fast_observation_is_logged_without_sending_and_plan_is_delivered(tmp_path, capsys):
+    import sqlite3
+
+    sent = []
+    scope = dict(sqlite3=sqlite3, DB_FILE=str(tmp_path / 'alerts.db'),
+                 _KAIROS_LIVE_STARTED_TS=0, _KAIROS_LIVE_PAIRS=('BTCUSD',),
+                 send_telegram=lambda message: sent.append(message) or True)
+    source = (
+        '_KAIROS_SETUP_SEEN={pair:set() for pair in _KAIROS_LIVE_PAIRS}\n'
+        'def loop():\n'
+        '                    delivered = _kairos_send_capture_events(pair, r, cycle_started_ms)\n'
+    )
+    exec(patch_app_source(source), scope)
+    deliver = scope['_kairos_deliver_fvg_once']
+    event = dict(key='observation', notice_kind='FAST_FLOW_FVG', tf='M1', direction='UP',
+                 confirmation_close_ts=1000, flow={'H1': 'UP'}, fvg_bottom=99, fvg_top=100,
+                 fvg_displacement=True, protection=98)
+    assert deliver('BTCUSD', event, 'observation')
+    assert deliver('BTCUSD', event, 'observation')
+    assert sent == []
+    assert 'CONTEXT_ONLY' in capsys.readouterr().out
+
+    qualified = dict(event, key='qualified', liquidity={'tf': 'H1', 'tipo': 'SWING_LOW'})
+    assert deliver('BTCUSD', qualified, 'plan')
+    assert deliver('BTCUSD', qualified, 'plan')
+    assert sent == ['plan']

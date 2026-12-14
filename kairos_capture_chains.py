@@ -823,7 +823,12 @@ def deliver(pair, sender, path=DEFAULT_PATH):
                 db.execute('UPDATE chain_outbox SET ack=2 WHERE seq=?',(seq,))
                 print(f'[KAIROS_CAPTURE_CHAIN] suppressed_unqualified pair={pair} seq={seq}',flush=True)
             elif seq not in assigned:
-                pending.append((seq,event))
+                if event.get('stage') == 'RADAR_CONTEXT':
+                    # The observation is already in the context snapshot and outbox.
+                    db.execute('UPDATE chain_outbox SET ack=2 WHERE seq=?', (seq,))
+                    print(f'[KAIROS_CAPTURE_CHAIN] context_only pair={pair} seq={seq}', flush=True)
+                else:
+                    pending.append((seq,event))
         context_row=db.execute('SELECT payload FROM chain_notice_context WHERE pair=?',(pair,)).fetchone()
         context=json.loads(context_row[0]) if context_row else {}
         for group in update_groups(bundle_events(pending)):

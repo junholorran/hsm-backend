@@ -31,9 +31,10 @@ def patch_app_source(source):
 def _kairos_deliver_fvg_once(pair, event, message):
     """Persist one alert per real HTF FVG zone; never changes trading state."""
     missing = None
-    if event.get('notice_kind') == 'FAST_FLOW_FVG' and event.get('tf') in ('M1', 'M5'):
+    if event.get('notice_kind') == 'FAST_FLOW_FVG':
         from kairos_fast_flow_watch import scalp_plan_requirements
-        missing = scalp_plan_requirements(event)
+        missing = (scalp_plan_requirements(event) if event.get('tf') in ('M1', 'M5')
+                   else ['confirmação M15 já avaliada pelo motor principal'])
     try:
         with sqlite3.connect(DB_FILE, timeout=15) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS kairos_fvg_delivery (pair TEXT NOT NULL, event_key TEXT NOT NULL, touch_ts INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY (pair,event_key))")

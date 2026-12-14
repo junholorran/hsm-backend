@@ -62,9 +62,8 @@ class FastFlowWatchTest(TestCase):
         self.assertIn("Entrada limite de referência 60,5 · stop estrutural 62 · alvo 1R 59", notice)
         self.assertIn("AGUARDAR RETESTE", notice)
         for override in (
-            dict(liquidity=dict(liquidity, tf="M15")),
+            dict(liquidity=dict(liquidity, tf="M15"), origin=None),
             dict(fvg_displacement=False),
-            dict(flow=dict(event["flow"], H1="UP")),
         ):
             with self.subTest(override=override):
                 context = format_watch("SOLUSD", dict(event, **override))
@@ -72,8 +71,11 @@ class FastFlowWatchTest(TestCase):
                 self.assertIn("SEM ORDEM", context)
                 self.assertNotIn("PLANO SCALP", context)
 
-    def test_conflicting_flow_blocks_notice(self):
-        self.assertEqual(self.events("M1", "H4", 3*MINUTE, aligned=False), [])
+    def test_h4_origin_qualifies_without_sweep_or_higher_flow_agreement(self):
+        _, zone = self.events("M1", "H4", 3*MINUTE, aligned=False)
+        plan = format_watch("SOLUSD", dict(zone, fvg_displacement=True))
+        self.assertIn("PLANO SCALP M1", plan)
+        self.assertIn("estrutura H1 em sentido contrário", plan)
 
     def test_h1_conflict_can_be_reported_from_a_higher_zone(self):
         for origin in ("H4", "D1", "W1"):
@@ -81,7 +83,7 @@ class FastFlowWatchTest(TestCase):
                 events = self.events("M1", origin, 3*MINUTE, h1_against=True)
                 self.assertEqual(len(events), 2)
                 self.assertTrue(events[0]["h1_conflict"])
-        self.assertEqual(self.events("M1", "H1", 3*MINUTE, h1_against=True), [])
+        self.assertEqual(len(self.events("M1", "H1", 3*MINUTE, h1_against=True)), 2)
 
     def test_later_choch_cannot_reuse_touch_after_a_bos(self):
         zone = dict(tipo="IFVG_bearish", state="IFVG", lux_ifvg=True,

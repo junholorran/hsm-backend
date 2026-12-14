@@ -300,11 +300,8 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                 continue
             flow = flow_at(closed)
             side = event["side"]
-            if any(flow[higher] != side for higher in ("D1", "H4")) or flow["H1"] not in ("UP", "DOWN"):
-                continue
-            h1_conflict = flow["H1"] != side
-            origin_tfs = ORIGINS[:-1] if h1_conflict else ORIGINS
-            origin = matching_origin(maps, minute, event, events[:index], origin_tfs)
+            h1_conflict = flow["H1"] == ("UP" if side == "DOWN" else "DOWN")
+            origin = matching_origin(maps, minute, event, events[:index])
             if origin is None:
                 continue
             liquidity = reaction_liquidity(minute, liquidity_levels, origin, event)
@@ -342,10 +339,14 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
 def scalp_plan_requirements(event):
     liquidity = event.get("liquidity") or {}
     missing = []
-    if liquidity.get("tf") not in (*ORIGINS, "MN") or liquidity.get("tipo") not in HIGH_LEVELS | LOW_LEVELS:
-        missing.append("varredura e rejeição de liquidez estrutural H1 ou superior")
-    if (event.get("flow") or {}).get("H1") != event["direction"]:
-        missing.append("estrutura H1 alinhada")
+    origin = event.get("origin") or {}
+    structural_sweep = (liquidity.get("tf") in (*ORIGINS, "MN")
+                        and liquidity.get("tipo") in HIGH_LEVELS | LOW_LEVELS)
+    h4_touch = (origin.get("tf") == "H4" and origin.get("touch_close_ts") is not None
+                and origin["touch_close_ts"] <= event.get("break_ts", -1)
+                and ZONE_SIDES.get(origin.get("tipo")) == event["direction"])
+    if not (structural_sweep or h4_touch):
+        missing.append("varredura e rejeição de liquidez estrutural H1 ou superior, ou toque em FVG/IFVG H4")
     if "fvg_bottom" not in event:
         missing.append("FVG causal fresco com stop estrutural")
     elif event.get("fvg_displacement") is not True:
@@ -376,8 +377,8 @@ def format_watch(pair, event):
     if event.get("flow"):
         lines.append("Fluxo " + " | ".join(f"{tf} { {'UP':'↑','DOWN':'↓'}.get(side,'↔')}"
                                          for tf, side in event["flow"].items()))
-    if event.get("h1_conflict"):
-        lines.append("H1 em sentido contrário · reação a observar.")
+    if (event.get("flow") or {}).get("H1") == ("DOWN" if up else "UP"):
+        lines.append("Contexto: estrutura H1 em sentido contrário.")
     liquidity = event.get("liquidity")
     if liquidity:
         kind = {"H1_HIGH": "máxima da hora anterior", "H1_LOW": "mínima da hora anterior"}.get(

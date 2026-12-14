@@ -148,3 +148,21 @@ def test_identical_radar_tuples_in_different_pairs_never_suppress_each_other(tmp
         assert saved['events']==1
     with sqlite3.connect(path) as db:
         assert sorted(x[0] for x in db.execute('SELECT pair FROM chain_outbox'))==['BNBUSD','BTCUSD']
+
+
+def test_historical_h4_touch_stays_in_audit_and_does_not_hide_plan(tmp_path, monkeypatch):
+    monkeypatch.setenv('KAIROS_ENTRY_STRUCTURE', 'LUDO')
+    path = str(tmp_path / 'out.db')
+    touch = poi(1792875600100)
+    touch['pair'] = 'BNBUSD'
+    touch['capture']['native_capture_confirm_ts'] -= 86400000
+    plan = proof()
+    plan['observed_ts'] = touch['observed_ts']
+    put(path, [touch, plan])
+    sent = []
+    assert chains.deliver('BNBUSD', lambda text: sent.append(text) or True, path)
+    assert len(sent) == 1
+    assert 'FVG TOCADO' not in sent[0]
+    assert 'AGUARDAR RETESTE M5' in sent[0]
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT ack FROM chain_outbox ORDER BY seq').fetchall() == [(2,), (1,)]

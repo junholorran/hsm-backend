@@ -23,7 +23,6 @@ from kairos_reaction_episode import reaction_timeline, evidence_at, touch_episod
 M5 = 300000
 M15 = 900000
 H1 = 3600000
-H1_ENTRY_REJECTION = 'OPPOSING_H1_STRUCTURE'
 CAUSAL_POLICY_VERSION = 3
 LIQUIDITY_ENTRY_POLICY = 'RELEVANT_HTF_SWEEP_FVG_V1'
 PAIRS = ('BTCUSD', 'ETHUSD', 'SOLUSD', 'BNBUSD')
@@ -249,25 +248,6 @@ def _h1_direction(h1, cutoff, cache):
     return cache[hour]
 
 
-def _h1_entry_conflict(h1, cutoff, side, cache):
-    direction, changed_at = _h1_direction(h1, cutoff, cache)
-    if direction and direction != side:
-        return dict(code=H1_ENTRY_REJECTION, confirmed_ts=changed_at, h1_direction=direction)
-    return None
-
-
-def _h4_reversal_ready(h1, capture, reaction, event, cache):
-    origin_tf = (capture.get('htf_location') or {}).get('tf') or capture.get('liquidity_tf')
-    if origin_tf != 'H4':
-        return True
-    reaction_ts = reaction['confirmed_ts']
-    before, _ = _h1_direction(h1, reaction_ts, cache)
-    if before is None or before == event['side']:
-        return True
-    side, changed = _h1_direction(h1, event['open_ts'], cache)
-    return side == event['side'] and changed is not None and changed > reaction_ts
-
-
 def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
     """Pure causal transition, returning copied state and immutable alert facts.
 
@@ -435,14 +415,6 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                              and c['h'] >= zone['bottom'] and c['l'] <= zone['top'])
                 invalid = c['l'] < plan['invalidation'] if up else c['h'] > plan['invalidation']
                 reasons=[]
-                if plan.get('primary_policy') and not plan.get('touched'):
-                    conflict = _h1_entry_conflict(h1, c['t'], plan['break']['side'], h1_cache)
-                    if conflict:
-                        invalid = True
-                        reasons.append(conflict)
-                        rec.setdefault('h1_entry_wait', {})[plan['break']['side']] = closed
-                        if rec.get('episode'):
-                            rec['episode']['consumed'] = False
                 if zone and not touch_zone_valid:
                     invalid = True
                     reasons.append(dict(code='PARENT_POI_INVALIDATED' if plan.get('m15_zone') else 'M5_POI_INVALIDATED',
@@ -515,18 +487,10 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                 if capture.get('origin_kind') != 'HTF_FVG_TOUCH':
                     if not (candle['c'] > capture['nivel'] if direction == 'LONG' else candle['c'] < capture['nivel']):
                         continue
-                if primary.enabled() and not _h4_reversal_ready(h1, capture, reaction, event, h1_cache):
-                    continue
                 causal_capture = {**capture, 'first_capture_ts':reaction['leg_start_ts'],
                                   'sweep_ts':reaction['leg_start_ts']}
                 if primary.enabled() and (event['open_ts']<state['m15_primary_since'] or not primary.strong_break(m15,event)):
                     continue
-                wait_since = rec.get('h1_entry_wait', {}).get(event['side'])
-                if primary.enabled() and wait_since is not None:
-                    h1_side, h1_changed = _h1_direction(h1, event['open_ts'], h1_cache)
-                    if h1_side != event['side'] or h1_changed is None or h1_changed <= wait_since:
-                        continue
-                    rec['h1_entry_wait'].pop(event['side'])
                 if episode.get('consumed'):
                     if (primary.enabled() and _continuation_break(sequence, event)
                             and sequence['episode_key'] == episode['key']):
@@ -574,21 +538,12 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                 continue
             zone=primary.direct_zone(m15,plan['break'],cutoff,engine,leg_start=plan['causal_start_ts'],touch_candles=m5)
             if zone and _removed_at(zone,m15,M15,engine) is None:
-                conflict = _h1_entry_conflict(h1, cutoff, plan['break']['side'], h1_cache)
-                if conflict:
-                    plan['invalidated'] = True
-                    rec.setdefault('h1_entry_wait', {})[plan['break']['side']] = cutoff
-                    if rec.get('episode'):
-                        rec['episode']['consumed'] = False
-                    emit(cid, rec, 'PLANO_INVALIDADO', break_ts=plan['break']['close_ts'],
-                         direction='LONG' if plan['break']['side']=='UP' else 'SHORT',
-                         reason=H1_ENTRY_REJECTION, invalidation_reasons=[conflict])
-                    continue
                 plan.update(parent_zone=copy.deepcopy(zone),m15_zone=copy.deepcopy(zone),
                             m15_armed_ts=observed_ts,armed_ts=observed_ts)
                 emit(cid,rec,'M15_ARMADO',break_ts=plan['break']['close_ts'],
                      direction='LONG' if plan['break']['side']=='UP' else 'SHORT',
-                     zone=zone,zone_tf='M15',parent_zone=zone,invalidation=plan['invalidation'])
+                     zone=zone,zone_tf='M15',parent_zone=zone,invalidation=plan['invalidation'],
+                     h1_context=_h1_direction(h1, cutoff, h1_cache)[0])
             elif cutoff>=plan['break']['close_ts']+M15:
                 plan['invalidated']=True
                 if rec.get('episode'):rec['episode']['consumed']=False

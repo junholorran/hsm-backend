@@ -222,3 +222,15 @@ def test_pre_arm_m5_touch_disqualifies_m15_fvg():
     touched = dict(t=23*M15, h=101, l=100.7)
     assert primary.direct_zone(rows, event, 23*M15, Native)
     assert primary.direct_zone(rows, event, 23*M15+M5, Native, touch_candles=[touched]) is None
+
+
+def test_opposing_h1_is_context_and_does_not_block_or_cancel_m15(monkeypatch):
+    monkeypatch.setenv('KAIROS_M15_PRIMARY_FVG', 'true')
+    state = {}
+    with patch.object(chains, '_h1_direction', return_value=('DOWN', 0)):
+        for cut in (20*M15, 21*M15, 22*M15, 23*M15):
+            state, events = run_native(state, cut)
+        armed = next(e for e in events if e['stage'] == 'M15_ARMADO')
+        assert armed['h1_context'] == 'DOWN'
+        state, events = run_native(state, 23*M15+M5)
+    assert [e['stage'] for e in events] == ['RETESTE_OBSERVADO']

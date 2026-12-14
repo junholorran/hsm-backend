@@ -231,6 +231,9 @@ def format_entry_notice(events,now_ts=None):
         fvg_label = ('FVG formado na quebra' if middle is not None and middle == br.get('open_ts')
                      else 'FVG confirmado na perna do deslocamento')
         lines.append(f"Por que gerou? {kind} M15 além de {price(br['level'])}; {fvg_label}.")
+    h1_side = e.get('h1_context')
+    if h1_side in ('UP', 'DOWN') and h1_side != ('UP' if side == 'LONG' else 'DOWN'):
+        lines.append('⚠️ Contexto: estrutura H1 em sentido contrário.')
     if ref := break_reference(e):
         lines.append("🔗 Quebra de referência: "+ref)
     origins=set()

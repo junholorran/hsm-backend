@@ -49,10 +49,9 @@ def touch_episode(capture):
     location = capture.get('htf_location') or {}
     zone = capture.get('origin_zone') or {}
     kind = location.get('tipo') or zone.get('tipo') or ''
-    direction = zone.get('direcao')
+    direction = {'FVG_bullish': 'alta', 'IFVG_bullish': 'alta',
+                 'FVG_bearish': 'baixa', 'IFVG_bearish': 'baixa'}.get(kind, zone.get('direcao'))
     if direction not in ('alta', 'baixa'):
-        direction = 'alta' if kind == 'FVG_bullish' else 'baixa' if kind == 'FVG_bearish' else None
-    if direction is None:
         return None
     return dict(state='HTF_FVG_TOUCH', direction='LONG' if direction == 'alta' else 'SHORT',
                 confirmed_ts=capture['native_capture_confirm_ts'],
@@ -61,7 +60,7 @@ def touch_episode(capture):
 
 
 def entry_origin_allowed(capture):
-    """Allow structural liquidity and confirmed H4 FVG interactions."""
+    """Allow structural liquidity and confirmed H4 FVG or IFVG interactions."""
     if capture.get('origin_kind') == 'HTF_FVG_TOUCH':
         from kairos_m15_primary import enabled
         return (enabled() and (capture.get('htf_location') or {}).get('tf') == 'H4'

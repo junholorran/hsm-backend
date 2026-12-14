@@ -198,11 +198,12 @@ def test_same_cutoff_legacy_view_cannot_advertise_old_actionable_plan(monkeypatc
     assert view['code']=='SETUP_ANTERIOR_INVALIDADO'
 
 
-def test_h4_touch_requires_displacement_break_and_fresh_fvg(monkeypatch):
+@pytest.mark.parametrize('kind', ['FVG_bullish', 'IFVG_bullish'])
+def test_h4_touch_requires_displacement_break_and_fresh_fvg(monkeypatch, kind):
     monkeypatch.setenv('KAIROS_M15_PRIMARY_FVG', 'true')
     origin = dict(origin_kind='HTF_FVG_TOUCH', origin_key='H4|bullish',
-                  htf_location={'tf': 'H4', 'tipo': 'FVG_bullish'},
-                  origin_zone={'id': 'h4-bullish', 'tipo': 'FVG_bullish', 'bottom': 99, 'top': 99.5},
+                  htf_location={'tf': 'H4', 'tipo': kind},
+                  origin_zone={'id': 'h4-bullish', 'tipo': kind, 'bottom': 99, 'top': 99.5},
                   first_capture_ts=20*M15, native_capture_confirm_ts=21*M15)
     for weak in (False, True):
         state = {}

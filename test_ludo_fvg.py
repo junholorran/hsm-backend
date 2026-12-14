@@ -109,3 +109,26 @@ def test_original_sol_triples_keep_both_fvgs_and_remove_only_upper():
     assert lower['state']=='TOCADA' and lower['invalidated_ts'] is None
     assert upper['state']=='INVALIDADA'
     assert upper['invalidation_basis']=='LUDO_FULL_MITIGATION'
+
+
+def test_h4_ifvg_retest_must_follow_native_inversion_and_approach_from_below():
+    from kairos_ludo_entry import htf_touch_locations
+
+    h4, m5 = 14400000, 300000
+    zone = dict(id='ifvg-h4', tipo='IFVG_bearish', state='IFVG', lux_ifvg=True,
+                created_ts=2*h4, flip_ts=3*h4, bottom=100, top=102,
+                source_a={'t': 0}, source_mid={'t': h4}, source_c={'t': 2*h4})
+    ready = 4*h4
+    candles = [
+        dict(t=ready-2*m5, h=99, l=98, c=99),
+        dict(t=ready-m5, h=101, l=99, c=100),
+        dict(t=ready, h=104, l=103, c=103),
+        dict(t=ready+m5, h=103, l=101, c=102),
+        dict(t=ready+2*m5, h=99, l=98, c=99),
+        dict(t=ready+3*m5, h=101, l=99, c=100),
+    ]
+    native = {'H4': [{'t': 2*h4}, {'t': 3*h4}]}
+    locations = htf_touch_locations({'H4': {'zones': [zone]}}, [], candles, ready+4*m5, native)
+    assert [(p['tipo'], p['inversion_close_ts'], p['touch_confirm_close_ts']) for p in locations] == [
+        ('IFVG_bearish', ready, ready+4*m5)
+    ]

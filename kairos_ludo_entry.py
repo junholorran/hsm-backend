@@ -25,9 +25,13 @@ def htf_touch_locations(mapa, m15_candles, m5_candles, now_ts, candles_por_tf=No
     locations=[]
     for tf,duration in durations.items():
         for z in (mapa.get(tf) or {}).get('zones',[]):
-            if (z.get('tipo') not in ('FVG_bullish','FVG_bearish') or
-                    z.get('state') not in ('ATIVA','TOCADA','PARCIAL') or
-                    not (z.get('ludo_fvg') is True or z.get('lux_fvg') is True)):
+            kind = z.get('tipo')
+            inverted = (tf == 'H4' and kind in ('IFVG_bullish', 'IFVG_bearish')
+                        and z.get('state') == 'IFVG' and z.get('lux_ifvg') is True)
+            regular = (kind in ('FVG_bullish', 'FVG_bearish')
+                       and z.get('state') in ('ATIVA', 'TOCADA', 'PARCIAL')
+                       and (z.get('ludo_fvg') is True or z.get('lux_fvg') is True))
+            if not (regular or inverted):
                 continue
             born=z.get('created_ts'); top=z.get('top'); bottom=z.get('bottom')
             if born is None or top is None or bottom is None or top < bottom:
@@ -36,7 +40,11 @@ def htf_touch_locations(mapa, m15_candles, m5_candles, now_ts, candles_por_tf=No
             if (not all(isinstance(c,dict) and c.get('t') is not None for c in sources) or
                     [c['t'] for c in sources] != [born-2*duration,born-duration,born]):
                 continue
-            ready=born+duration
+            formed = born + duration
+            flip = z.get('flip_ts') if inverted else born
+            if flip is None or (inverted and flip <= born):
+                continue
+            ready = flip + duration
             if ready > now_ts:
                 continue
             if candles_por_tf is not None:
@@ -44,6 +52,7 @@ def htf_touch_locations(mapa, m15_candles, m5_candles, now_ts, candles_por_tf=No
                 offset=345600000 if tf=='W1' else 0
                 latest_open=((now_ts-offset)//duration)*duration+offset-duration
                 if (not native or native[0]['t'] != born or native[-1]['t'] != latest_open or
+                        (inverted and not any(c['t'] == flip for c in native)) or
                         any(b['t']-a['t'] != duration for a,b in zip(native,native[1:]))):
                     continue
             entries=[]
@@ -52,7 +61,9 @@ def htf_touch_locations(mapa, m15_candles, m5_candles, now_ts, candles_por_tf=No
                     continue
                 inside=c['h'] >= bottom and c['l'] <= top
                 prev_inside=prev['h'] >= bottom and prev['l'] <= top
-                if inside and not prev_inside and c['t']-prev['t']==300000:
+                from_retest_side = (prev['h'] < bottom if kind == 'IFVG_bearish' else prev['l'] > top)
+                if (inside and not prev_inside and c['t']-prev['t']==300000
+                        and (not inverted or from_retest_side)):
                     entries.append(c)
             zone_id=z.get('id') or f"{z['tipo']}:{born}:{bottom}:{top}"
             for entry in entries:
@@ -62,7 +73,8 @@ def htf_touch_locations(mapa, m15_candles, m5_candles, now_ts, candles_por_tf=No
                     continue
                 locations.append({'tf':tf,'tipo':z['tipo'],'zone_id':zone_id,
                                   'top':top,'bottom':bottom,'origin_ts':born,
-                                  'formation_close_ts':ready,'touch_ts':entry['t'],
+                                  'formation_close_ts':formed,'touch_ts':entry['t'],
+                                  **({'inversion_close_ts': ready} if inverted else {}),
                                   'touch_confirm_close_ts':entry['t']+300000,
                                   'touch_price':entry['c'],'source':'HTF_FVG_TOUCH'})
     return locations

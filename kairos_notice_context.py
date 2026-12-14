@@ -243,7 +243,8 @@ def format_entry_notice(events,now_ts=None):
     for source in events:
         c=source.get('capture') or {};loc=c.get('htf_location') or {}
         if c.get('origin_kind')=='HTF_FVG_TOUCH':
-            text=f"📦 Origem: toque FVG {loc.get('tf')} {price(loc.get('bottom'))}–{price(loc.get('top'))}"
+            zone_label = 'IFVG' if loc.get('tipo') in ('IFVG_bullish', 'IFVG_bearish') else 'FVG'
+            text=f"📦 Origem: toque {zone_label} {loc.get('tf')} {price(loc.get('bottom'))}–{price(loc.get('top'))}"
         else:
             typ=str(c.get('liquidity_type') or 'liquidez').replace('LUDO_SWING_LOW','fundo Ludo').replace('LUDO_SWING_HIGH','topo Ludo')
             text=f"💧 Captura: {c.get('liquidity_tf')} {typ} @ {price(c.get('nivel'))}"

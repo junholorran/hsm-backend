@@ -60,7 +60,27 @@ def _price(value):
     return f"{float(value):.8f}".rstrip('0').rstrip('.')
 
 
-def build_touch_events(maps, m5_candle, touch_close_ts, liquidity_levels=None, m15_candles=None, m5_candles=None):
+def _strong_formation(zone, tf, candles):
+    """Reuse the existing displacement test on the FVG's middle candle."""
+    from kairos_fvg_force_shadow import _metrics
+
+    third = zone['created_ts']
+    rows = [c for c in candles if c['t'] <= third][-22:]
+    if len(rows) != 22 or rows[-1]['t'] != third:
+        return False
+    if any(formation_close({'created_ts': a['t']}, tf) != b['t']
+           for a, b in zip(rows, rows[1:])):
+        return False
+
+    # Monthly closes are consecutive by calendar, with variable durations.
+    if tf == 'MN':
+        rows = [dict(candle, t=index) for index, candle in enumerate(rows)]
+    duration = rows[-1]['t'] - rows[-2]['t']
+    side = 'UP' if zone['tipo'] == 'FVG_bullish' else 'DOWN'
+    return _metrics(rows, len(rows)-2, side, duration)['experimental_balanced'] is True
+
+
+def build_touch_events(maps, m5_candle, touch_close_ts, liquidity_levels=None, m15_candles=None, m5_candles=None, *, strong_formation_candles=None):
     if not m5_candle:
         return []
     low = float(m5_candle['l'])
@@ -92,6 +112,12 @@ def build_touch_events(maps, m5_candle, touch_close_ts, liquidity_levels=None, m
                 continue
             if high < float(bottom) or low > float(top):
                 continue
+            if strong_formation_candles is not None:
+                if any(c['t'] < m5_candle['t'] and c['h'] >= bottom and c['l'] <= top
+                       for c in observed):
+                    continue
+                if not _strong_formation(zone, tf, strong_formation_candles.get(tf, [])):
+                    continue
             zone_id = zone.get('id') or f"{typ}:{zone.get('origin_ts')}:{bottom}:{top}"
             out.append({
                 'key': f'{tf}|{zone_id}',

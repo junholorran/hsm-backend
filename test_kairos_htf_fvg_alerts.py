@@ -30,3 +30,26 @@ def test_message_is_context_only_not_trade_signal():
     assert 'M15' in msg
     assert 'M5' in msg
     assert 'LIQUIDEZ CAPTURADA' not in msg
+
+
+def test_live_strong_fvg_only_alerts_first_observed_touch():
+    from unittest.mock import patch
+
+    h4 = 14400000
+    born = 21*h4
+    rows = [dict(t=i*h4, o=103, h=104, l=102, c=103.5) for i in range(22)]
+    zone = dict(id='h4', tipo='FVG_bearish', state='ATIVA', created_ts=born,
+                bottom=105, top=106)
+    maps = {'H4': {'zones': [zone]}}
+    start = born+h4
+    touch = dict(t=start, h=105.5, l=104)
+    def alerts(current, history):
+        return build_touch_events(maps, current, current['t']+300000, m5_candles=history,
+                                  strong_formation_candles={'H4': rows})
+
+    with patch('kairos_fvg_force_shadow._metrics', return_value={'experimental_balanced': True}):
+        assert len(alerts(touch, [touch])) == 1
+        later = dict(touch, t=start+300000)
+        assert alerts(later, [touch, later]) == []
+    with patch('kairos_fvg_force_shadow._metrics', return_value={'experimental_balanced': False}):
+        assert alerts(touch, [touch]) == []

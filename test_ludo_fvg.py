@@ -68,7 +68,9 @@ def test_live_h4_touch_is_context_alert_even_without_entry_origin(monkeypatch):
         _kairos_context_bias=staticmethod(lambda tf:{})
         _kairos_select_structural_first_capture_sweep=staticmethod(lambda *a:(None,{'candidates':[]}))
         _kairos_capture_radar_events=staticmethod(lambda *a:[])
-    tf={'M15':[], 'M5':[dict(t=cut-300000,o=105,h=106,l=104,c=105)]}
+    h4 = [dict(t=i*cut, o=103, h=105, l=102, c=104) for i in range(-22, 0)]
+    h4[-2].update(o=110, h=111, l=101, c=102)
+    tf={'H4':h4, 'M15':[], 'M5':[dict(t=cut-300000,o=105,h=106,l=104,c=105)]}
     with patch.object(chains,'scan',return_value=dict(asof_ts=cut,view=chains.state_view({}))) as scan, \
          patch.object(daily,'scan_report',return_value={}):
         result=provider.snapshot('BTCUSD',tf,cut,Engine)

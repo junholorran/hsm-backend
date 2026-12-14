@@ -44,7 +44,7 @@ def notice_is_strong(event):
     return event.get('primary_policy')==LEGACY_STRONG_POLICY
 
 
-def direct_zone(candles,event,cutoff,engine,*,leg_start=None):
+def direct_zone(candles,event,cutoff,engine,*,leg_start=None,touch_candles=()):
     from kairos_fvg_force_shadow import assess_fvg
     rows=[c for c in candles if c['t']+900000<=cutoff]
     candidates = []
@@ -58,7 +58,11 @@ def direct_zone(candles,event,cutoff,engine,*,leg_start=None):
         if (not result.get('geometry_valid') or not result.get('inside_causal_leg')
                 or result.get('close_beyond_level',0)<=0 or z.get('invalidated_ts') is not None):
             continue
-        a, middle, _ = sources
+        a, middle, third = sources
+        formed = third['t'] + 900000
+        if any(c['t'] >= formed and c['h'] >= z['bottom'] and c['l'] <= z['top']
+               for c in (*rows, *touch_candles)):
+            continue
         if leg_start is not None and a['t'] < leg_start:
             continue
         if not result['direct_break']:

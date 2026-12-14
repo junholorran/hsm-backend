@@ -61,9 +61,11 @@ def touch_episode(capture):
 
 
 def entry_origin_allowed(capture):
-    """Only the relevant higher-timeframe liquidity requested by the user."""
+    """Allow structural liquidity and confirmed H4 FVG interactions."""
     if capture.get('origin_kind') == 'HTF_FVG_TOUCH':
-        return False
+        from kairos_m15_primary import enabled
+        return (enabled() and (capture.get('htf_location') or {}).get('tf') == 'H4'
+                and bool(capture.get('origin_zone')) and touch_episode(capture) is not None)
     tf=capture.get('liquidity_tf');kind=capture.get('liquidity_type')
     if tf in ('H4','H1'):
         return kind in ('SWING_HIGH','SWING_LOW','EQH','EQL','LUDO_SWING_HIGH','LUDO_SWING_LOW')
@@ -73,13 +75,16 @@ def entry_origin_allowed(capture):
 def entry_direction_allowed(capture, direction):
     if not entry_origin_allowed(capture):
         return False
+    if capture.get('origin_kind') == 'HTF_FVG_TOUCH':
+        return touch_episode(capture)['direction'] == direction
     expected = {'HIGH': 'SHORT', 'LOW': 'LONG'}.get(capture.get('liquidity_side'))
     return expected is not None and direction == expected
 
 
 def entry_reaction_allowed(capture, reaction, direction):
     return bool(reaction and entry_direction_allowed(capture, direction)
-                and reaction.get('state') == 'REJECTION_RECLAIM'
+                and reaction.get('state') == ('HTF_FVG_TOUCH' if capture.get('origin_kind') == 'HTF_FVG_TOUCH'
+                                              else 'REJECTION_RECLAIM')
                 and reaction.get('direction') == direction)
 
 

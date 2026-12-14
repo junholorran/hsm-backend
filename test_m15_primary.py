@@ -54,13 +54,21 @@ def test_primary_view_does_not_require_m5_and_queued_legacy_is_suppressed(monkey
     assert chains._entry_notice_allowed(dict(stage='M15_ARMADO',capture=c,direction='LONG',zone=z,
                                              primary_policy=primary.POLICY))
 
-def run_native(state,cutoff,weak=False,with_gap=True,extra_events=(),rx_override=None):
+def run_native(state,cutoff,weak=False,with_gap=True,extra_events=(),rx_override=None,origin=None):
     rows,c,e,z=inputs()
     if weak:rows[21].update(o=101.04,h=101.5,l=101,c=101.1)
     rows += [dict(t=t,o=101,h=101.5,l=100.9,c=101.2) for t in range(23*M15,cutoff,M15)]
     tf=dict(M15=[r for r in rows if r['t']+M15<=cutoff],M5=bars(cutoff,M5,100.9))
+    if origin:
+        tf['H4'] = [dict(t=0, o=100, h=101, l=99, c=100)]
+
     class Native:
-        _kairos_fvg_states=staticmethod(lambda cs,**kw:[z] if with_gap and len(cs)>1 and cs[1]['t']-cs[0]['t']==M15 else [])
+        @staticmethod
+        def _kairos_fvg_states(cs, **kwargs):
+            if origin and cs is tf['H4']:
+                return [origin['origin_zone']]
+            return [z] if with_gap and len(cs) > 1 and cs[1]['t'] - cs[0]['t'] == M15 else []
+
         _kairos_m5_refine_zone=staticmethod(lambda *a,**kw:None)
         _kairos_select_entry_zone=staticmethod(lambda *a,**kw:None)
     rx=dict(key='rx',state='REJECTION_RECLAIM',direction='LONG',confirmed_ts=21*M15,leg_start_ts=20*M15)
@@ -69,7 +77,7 @@ def run_native(state,cutoff,weak=False,with_gap=True,extra_events=(),rx_override
     with patch.object(chains,'structure_snapshot',side_effect=snapshot), \
          patch.object(chains,'reaction_timeline',return_value=[]), \
          patch.object(chains,'evidence_at',side_effect=lambda tl,ts:rx if ts>=21*M15 else None):
-        return chains.advance(state,'SOLUSD',[c],tf,cutoff,Native,observed_ts=cutoff)
+        return chains.advance(state,'SOLUSD',[origin or c],tf,cutoff,Native,observed_ts=cutoff)
 
 
 def test_full_transition_arms_before_retest_without_refinement_and_deduplicates(monkeypatch):
@@ -188,3 +196,29 @@ def test_same_cutoff_legacy_view_cannot_advertise_old_actionable_plan(monkeypatc
     view=chains.state_view(state)
     assert view['setup'] is None
     assert view['code']=='SETUP_ANTERIOR_INVALIDADO'
+
+
+def test_h4_touch_requires_displacement_break_and_fresh_fvg(monkeypatch):
+    monkeypatch.setenv('KAIROS_M15_PRIMARY_FVG', 'true')
+    origin = dict(origin_kind='HTF_FVG_TOUCH', origin_key='H4|bullish',
+                  htf_location={'tf': 'H4', 'tipo': 'FVG_bullish'},
+                  origin_zone={'id': 'h4-bullish', 'tipo': 'FVG_bullish', 'bottom': 99, 'top': 99.5},
+                  first_capture_ts=20*M15, native_capture_confirm_ts=21*M15)
+    for weak in (False, True):
+        state = {}
+        stages = []
+        for cut in (20*M15, 21*M15, 22*M15, 23*M15):
+            state, events = run_native(state, cut, weak=weak, origin=origin)
+            stages.extend(e['stage'] for e in events)
+        assert stages == (['POI_HTF_TOCADO'] if weak else
+                          ['POI_HTF_TOCADO', 'M15_QUEBRA', 'M15_ARMADO'])
+
+
+def test_pre_arm_m5_touch_disqualifies_m15_fvg():
+    rows, _, event, zone = inputs()
+    class Native:
+        _kairos_fvg_states = staticmethod(lambda *args, **kwargs: [zone])
+
+    touched = dict(t=23*M15, h=101, l=100.7)
+    assert primary.direct_zone(rows, event, 23*M15, Native)
+    assert primary.direct_zone(rows, event, 23*M15+M5, Native, touch_candles=[touched]) is None

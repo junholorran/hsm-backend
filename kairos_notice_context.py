@@ -227,7 +227,10 @@ def format_entry_notice(events,now_ts=None):
     lines=[f"{trade} · {e['pair']} · M15",'🔖 Plano: '+plan_ref(e),role,f"{kind} LUDO{fire} · confirmado por fechamento",
            f"🕐 Quebra: {stamp(e.get('break_ts') or br.get('close_ts'))} Portugal"]
     if br.get("level") is not None:
-        lines.append(f"Por que gerou? {kind} M15 além de {price(br['level'])}; FVG da quebra confirmado.")
+        middle = (zone.get('source_mid') or {}).get('t')
+        fvg_label = ('FVG formado na quebra' if middle is not None and middle == br.get('open_ts')
+                     else 'FVG confirmado na perna do deslocamento')
+        lines.append(f"Por que gerou? {kind} M15 além de {price(br['level'])}; {fvg_label}.")
     if ref := break_reference(e):
         lines.append("🔗 Quebra de referência: "+ref)
     origins=set()

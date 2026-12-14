@@ -572,7 +572,7 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                 plan['invalidated']=True
                 if rec.get('episode'):rec['episode']['consumed']=False
                 continue
-            zone=primary.direct_zone(m15,plan['break'],cutoff,engine,leg_start=plan['causal_start_ts'])
+            zone=primary.direct_zone(m15,plan['break'],cutoff,engine,leg_start=plan['causal_start_ts'],touch_candles=m5)
             if zone and _removed_at(zone,m15,M15,engine) is None:
                 conflict = _h1_entry_conflict(h1, cutoff, plan['break']['side'], h1_cache)
                 if conflict:

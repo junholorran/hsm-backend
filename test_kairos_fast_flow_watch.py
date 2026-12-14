@@ -71,11 +71,13 @@ class FastFlowWatchTest(TestCase):
                 self.assertIn("SEM ORDEM", context)
                 self.assertNotIn("PLANO SCALP", context)
 
-    def test_h4_origin_qualifies_without_sweep_or_higher_flow_agreement(self):
-        _, zone = self.events("M1", "H4", 3*MINUTE, aligned=False)
-        plan = format_watch("SOLUSD", dict(zone, fvg_displacement=True))
-        self.assertIn("PLANO SCALP M1", plan)
-        self.assertIn("estrutura H1 em sentido contrário", plan)
+    def test_htf_origin_qualifies_without_sweep_or_flow_agreement(self):
+        for origin in ("H1", "H4", "D1", "W1"):
+            with self.subTest(origin=origin):
+                _, zone = self.events("M1", origin, 3*MINUTE, aligned=False)
+                plan = format_watch("SOLUSD", dict(zone, fvg_displacement=True))
+                self.assertIn("PLANO SCALP M1", plan)
+                self.assertIn("estrutura H1 em sentido contrário", plan)
 
     def test_h1_conflict_can_be_reported_from_a_higher_zone(self):
         for origin in ("H4", "D1", "W1"):

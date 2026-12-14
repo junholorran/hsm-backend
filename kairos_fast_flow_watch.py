@@ -7,9 +7,9 @@ from zoneinfo import ZoneInfo
 from kairos_fvg_force_shadow import _metrics
 from kairos_htf_fvg_alerts import formation_close
 from kairos_ludo_structure import structure_snapshot
+from kairos_reaction_episode import ENTRY_TOUCH_TFS as ORIGINS
 
 MINUTE = 60_000
-ORIGINS = ("W1", "D1", "H4", "H1")
 FLOW = {"W1": 10_080 * MINUTE, "D1": 1440 * MINUTE,
         "H4": 240 * MINUTE, "H1": 60 * MINUTE}
 ZONE_SIDES = {"FVG_bullish": "UP", "IFVG_bullish": "UP",
@@ -342,11 +342,11 @@ def scalp_plan_requirements(event):
     origin = event.get("origin") or {}
     structural_sweep = (liquidity.get("tf") in (*ORIGINS, "MN")
                         and liquidity.get("tipo") in HIGH_LEVELS | LOW_LEVELS)
-    h4_touch = (origin.get("tf") == "H4" and origin.get("touch_close_ts") is not None
+    htf_touch = (origin.get("tf") in ORIGINS and origin.get("touch_close_ts") is not None
                 and origin["touch_close_ts"] <= event.get("break_ts", -1)
                 and ZONE_SIDES.get(origin.get("tipo")) == event["direction"])
-    if not (structural_sweep or h4_touch):
-        missing.append("varredura e rejeição de liquidez estrutural H1 ou superior, ou toque em FVG/IFVG H4")
+    if not (structural_sweep or htf_touch):
+        missing.append("varredura e rejeição de liquidez estrutural H1 ou superior, ou toque em FVG/IFVG H1, H4, D1 ou W1")
     if "fvg_bottom" not in event:
         missing.append("FVG causal fresco com stop estrutural")
     elif event.get("fvg_displacement") is not True:

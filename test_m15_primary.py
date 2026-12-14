@@ -60,12 +60,12 @@ def run_native(state,cutoff,weak=False,with_gap=True,extra_events=(),rx_override
     rows += [dict(t=t,o=101,h=101.5,l=100.9,c=101.2) for t in range(23*M15,cutoff,M15)]
     tf=dict(M15=[r for r in rows if r['t']+M15<=cutoff],M5=bars(cutoff,M5,100.9))
     if origin:
-        tf['H4'] = [dict(t=0, o=100, h=101, l=99, c=100)]
+        tf[origin['htf_location']['tf']] = native_htf = [dict(t=0, o=100, h=101, l=99, c=100)]
 
     class Native:
         @staticmethod
         def _kairos_fvg_states(cs, **kwargs):
-            if origin and cs is tf['H4']:
+            if origin and cs is native_htf:
                 return [origin['origin_zone']]
             return [z] if with_gap and len(cs) > 1 and cs[1]['t'] - cs[0]['t'] == M15 else []
 
@@ -199,10 +199,11 @@ def test_same_cutoff_legacy_view_cannot_advertise_old_actionable_plan(monkeypatc
 
 
 @pytest.mark.parametrize('kind', ['FVG_bullish', 'IFVG_bullish'])
-def test_h4_touch_requires_displacement_break_and_fresh_fvg(monkeypatch, kind):
+@pytest.mark.parametrize('tf', ['H1', 'H4', 'D1', 'W1'])
+def test_htf_touch_requires_displacement_break_and_fresh_fvg(monkeypatch, kind, tf):
     monkeypatch.setenv('KAIROS_M15_PRIMARY_FVG', 'true')
-    origin = dict(origin_kind='HTF_FVG_TOUCH', origin_key='H4|bullish',
-                  htf_location={'tf': 'H4', 'tipo': kind},
+    origin = dict(origin_kind='HTF_FVG_TOUCH', origin_key=f'{tf}|bullish',
+                  htf_location={'tf': tf, 'tipo': kind},
                   origin_zone={'id': 'h4-bullish', 'tipo': kind, 'bottom': 99, 'top': 99.5},
                   first_capture_ts=20*M15, native_capture_confirm_ts=21*M15)
     for weak in (False, True):

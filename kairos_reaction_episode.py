@@ -5,6 +5,7 @@ on one side confirm acceptance/reclaim; mixed/equal closes do not create a
 transition. Each actual transition has its own immutable confirmation clock.
 """
 M15 = 900000
+ENTRY_TOUCH_TFS = ('W1', 'D1', 'H4', 'H1')
 
 
 def reaction_timeline(candles, capture):
@@ -60,10 +61,10 @@ def touch_episode(capture):
 
 
 def entry_origin_allowed(capture):
-    """Allow structural liquidity and confirmed H4 FVG or IFVG interactions."""
+    """Allow structural liquidity and confirmed higher-timeframe FVG or IFVG interactions."""
     if capture.get('origin_kind') == 'HTF_FVG_TOUCH':
         from kairos_m15_primary import enabled
-        return (enabled() and (capture.get('htf_location') or {}).get('tf') == 'H4'
+        return (enabled() and (capture.get('htf_location') or {}).get('tf') in ENTRY_TOUCH_TFS
                 and bool(capture.get('origin_zone')) and touch_episode(capture) is not None)
     tf=capture.get('liquidity_tf');kind=capture.get('liquidity_type')
     if tf in ('H4','H1'):

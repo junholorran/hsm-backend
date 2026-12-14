@@ -26,7 +26,7 @@ def htf_touch_locations(mapa, m15_candles, m5_candles, now_ts, candles_por_tf=No
     for tf,duration in durations.items():
         for z in (mapa.get(tf) or {}).get('zones',[]):
             kind = z.get('tipo')
-            inverted = (tf == 'H4' and kind in ('IFVG_bullish', 'IFVG_bearish')
+            inverted = (kind in ('IFVG_bullish', 'IFVG_bearish')
                         and z.get('state') == 'IFVG' and z.get('lux_ifvg') is True)
             regular = (kind in ('FVG_bullish', 'FVG_bearish')
                        and z.get('state') in ('ATIVA', 'TOCADA', 'PARCIAL')
@@ -106,7 +106,7 @@ def snapshot(pair, tf_map, cutoff, engine):
             htf_location=location, origin_zone=copy.deepcopy(zone),
             first_capture_ts=location['touch_ts'], sweep_ts=location['touch_ts'],
             native_capture_confirm_ts=location['touch_confirm_close_ts']))
-    decision['htf_entry_origins'] = [origin for origin in origins if origin['htf_location']['tf'] == 'H4']
+    decision['htf_entry_origins'] = origins
     from kairos_reaction_episode import period_capture_origins
     decision['period_entry_origins'] = period_capture_origins(engine,tf_map,cutoff) if hasattr(engine,'_kairos_previous_period_liquidity') else []
     decision['ludo_liquidity_origins'] = recent_ludo_captures(tf_map,cutoff)

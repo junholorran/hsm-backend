@@ -234,3 +234,26 @@ def test_opposing_h1_is_context_and_does_not_block_or_cancel_m15(monkeypatch):
         assert armed['h1_context'] == 'DOWN'
         state, events = run_native(state, 23*M15+M5)
     assert [e['stage'] for e in events] == ['RETESTE_OBSERVADO']
+
+
+def test_first_intention_uses_closed_leg_and_discards_reversed_break():
+    _, _, plan_break, _ = inputs()
+    minute = 60000
+    end = plan_break['close_ts']
+    first = plan_break['open_ts']
+    origin = {'native_capture_confirm_ts': first}
+    plan = {'break': plan_break, 'causal_start_ts': first}
+
+    def event(offset, side):
+        opened = first + offset * minute
+        return dict(open_ts=opened, close_ts=opened+minute, kind='CHoCH', side=side, level=100.5)
+
+    events = [event(-2, 'UP'), event(1, 'UP'), event(2, 'DOWN'), event(4, 'UP'), event(15, 'UP')]
+    tf_map = {tf: bars(end, step) for tf, step in (('M1', minute), ('M5', M5), ('M15', M15))}
+    snapshots = {'M5': dict(status='OK', events=[]), 'M15': dict(status='OK', events=[plan_break])}
+    with patch.object(chains, 'structure_snapshot', return_value=dict(status='OK', events=events)), \
+         patch('kairos_fvg_force_shadow._metrics', return_value={'experimental_balanced': True}):
+        result = chains._first_plan_intention(plan, origin, tf_map, snapshots)
+        assert result == dict(tf='M1', close_ts=first+5*minute, level=100.5)
+        tf_map['M1'] = [bar for bar in tf_map['M1'] if bar['t'] != first+3*minute]
+        assert chains._first_plan_intention(plan, origin, tf_map, snapshots) is None

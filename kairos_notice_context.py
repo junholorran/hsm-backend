@@ -231,6 +231,9 @@ def format_entry_notice(events,now_ts=None):
         fvg_label = ('FVG formado na quebra' if middle is not None and middle == br.get('open_ts')
                      else 'FVG confirmado na perna do deslocamento')
         lines.append(f"Por que gerou? {kind} M15 além de {price(br['level'])}; {fvg_label}.")
+    if first := e.get('first_intention'):
+        lines.append(f"Primeira intenção: {first['tf']} · {stamp(first['close_ts'])} Portugal"
+                     f" · nível {price(first['level'])}")
     h1_side = e.get('h1_context')
     if h1_side in ('UP', 'DOWN') and h1_side != ('UP' if side == 'LONG' else 'DOWN'):
         lines.append('⚠️ Contexto: estrutura H1 em sentido contrário.')

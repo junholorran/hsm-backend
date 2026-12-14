@@ -248,6 +248,50 @@ def _h1_direction(h1, cutoff, cache):
     return cache[hour]
 
 
+def _first_plan_intention(plan, capture, tf_map, snapshots):
+    """Select the earliest surviving displacement in the plan's structural leg."""
+    from kairos_fvg_force_shadow import _metrics
+
+    breaking = plan['break']
+    end = breaking['close_ts']
+    start = max(plan['causal_start_ts'], capture['native_capture_confirm_ts'],
+                breaking['opposite_origin_ts'])
+    side = breaking['side']
+    candidates = []
+    for tf, duration in (('M1', 60000), ('M5', M5), ('M15', M15)):
+        rows = _closed(tf_map.get(tf) or [], duration, end)
+        first_open = ((start + duration - 1) // duration) * duration
+        if first_open >= end:
+            continue
+        if not rows or rows[0]['t'] > first_open or rows[-1]['t'] + duration != end:
+            return None
+        leg_rows = [row for row in rows if row['t'] >= first_open]
+        if len(leg_rows) != (end - first_open) // duration:
+            return None
+        snapshot = snapshots.get(tf)
+        if snapshot is None:
+            snapshot = structure_snapshot(rows, duration, end)
+        if snapshot['status'] != 'OK':
+            return None
+
+        # A contrary structural shift ends earlier intentions on its timeframe.
+        events = [event for event in snapshot['events']
+                  if start <= event['open_ts'] and event['close_ts'] <= end]
+        last_shift = max((event['close_ts'] for event in events
+                          if event['side'] != side and event['kind'] == 'CHoCH'), default=start)
+        indices = {row['t']: index for index, row in enumerate(rows)}
+        for event in events:
+            if event['side'] != side or event['open_ts'] < last_shift:
+                continue
+            index = indices.get(event['open_ts'])
+            if index is None or _metrics(rows, index, side, duration)['experimental_balanced'] is not True:
+                continue
+            candidates.append((event['close_ts'], -duration,
+                               dict(tf=tf, close_ts=event['close_ts'], level=event['level'])))
+            break
+    return min(candidates, key=lambda row: row[:2])[2] if candidates else None
+
+
 def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
     """Pure causal transition, returning copied state and immutable alert facts.
 
@@ -540,10 +584,12 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
             if zone and _removed_at(zone,m15,M15,engine) is None:
                 plan.update(parent_zone=copy.deepcopy(zone),m15_zone=copy.deepcopy(zone),
                             m15_armed_ts=observed_ts,armed_ts=observed_ts)
+                plan['first_intention'] = _first_plan_intention(plan, capture, tf_map, snapshots)
                 emit(cid,rec,'M15_ARMADO',break_ts=plan['break']['close_ts'],
                      direction='LONG' if plan['break']['side']=='UP' else 'SHORT',
                      zone=zone,zone_tf='M15',parent_zone=zone,invalidation=plan['invalidation'],
-                     h1_context=_h1_direction(h1, cutoff, h1_cache)[0])
+                     h1_context=_h1_direction(h1, cutoff, h1_cache)[0],
+                     first_intention=plan['first_intention'])
             elif cutoff>=plan['break']['close_ts']+M15:
                 plan['invalidated']=True
                 if rec.get('episode'):rec['episode']['consumed']=False

@@ -75,3 +75,33 @@ def test_scalp_photo_is_retried_and_only_acknowledged_on_success(tmp_path):
     assert photo.call_count == 2
     assert photo.call_args.args[1].startswith(b'\x89PNG')
     text.assert_not_called()
+
+
+def test_first_break_is_delivered_before_fvg_and_deduped_across_paths(tmp_path):
+    import sqlite3
+    from unittest.mock import Mock
+
+    sender = Mock(return_value=True)
+    scope = dict(sqlite3=sqlite3, DB_FILE=str(tmp_path / 'alerts.db'),
+                 _KAIROS_LIVE_STARTED_TS=0, _KAIROS_LIVE_PAIRS=('SOLUSD',),
+                 send_telegram=sender)
+    source = (
+        '_KAIROS_SETUP_SEEN={pair:set() for pair in _KAIROS_LIVE_PAIRS}\n'
+        'def loop():\n'
+        '                    delivered = _kairos_send_capture_events(pair, r, cycle_started_ms)\n'
+    )
+    exec(patch_app_source(source), scope)
+    event = dict(key='shift', notice_kind='FAST_FLOW_FVG', tf='M1', direction='DOWN',
+                 confirmation_close_ts=180_000, break_ts=180_000, level=55.68, close=55.67,
+                 break_kind='CHoCH', origin=dict(tipo='FVG_bearish', tf='H1', bottom=55.77, top=55.80,
+                                                touch_close_ts=120_000))
+    deliver = scope['_kairos_send_fvg_events']
+    fallback = dict(event, key='same-break-from-other-source', stage='SHIFT')
+    assert deliver('SOLUSD', {'htf_fvg_structure_events': [event, fallback]}, 181_000)
+    assert sender.call_count == 1
+    assert 'PRIMEIRA QUEBRA M1' in sender.call_args.args[0]
+    assert 'Aguardar plano e reteste' in sender.call_args.args[0]
+
+    m15 = dict(event, tf='M15')
+    assert deliver('SOLUSD', {'htf_fvg_structure_events': [m15]}, 181_000)
+    assert sender.call_count == 2 and 'PRIMEIRA QUEBRA M15' in sender.call_args.args[0]

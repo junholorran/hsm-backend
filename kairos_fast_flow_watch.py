@@ -291,8 +291,6 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
     episode_breaks = {(e["tf"], e.get("break_ts")) for e in episodes if "fvg_bottom" not in e}
     episode_zones = {(e["tf"], e["fvg_break_ts"]) for e in episodes if "fvg_bottom" in e}
     for tf, (rows, events) in structures.items():
-        if tf == "M15":
-            continue
         duration = BREAK_PERIODS[tf]
         for index, event in enumerate(events):
             closed = event["close_ts"]
@@ -313,6 +311,8 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                           h1_conflict=h1_conflict, liquidity=liquidity, displacement=displacement)
             if (tf, closed) not in episode_breaks:
                 out.append(report)
+            if tf == "M15":
+                continue  # The primary M15 engine authorizes plans and selects their FVG.
             for leg_break in events[index:]:
                 # A subsequent BOS may supply the imbalance when the first
                 # CHoCH left none, while structure is still in the same leg.
@@ -418,3 +418,32 @@ def format_watch(pair, event):
         lines.append("Falta para plano scalp: " + " / ".join(missing) + ".")
     return "\n".join(lines + ["CONTEXTO · SEM ORDEM · DEMO / MANUAL"])
 
+
+
+def first_break_notice(pair, event):
+    """Announce a confirmed reversal tied to an existing reaction, before entry."""
+    tf = event.get("tf")
+    side = event.get("direction")
+    closed = event.get("break_ts")
+    if (event.get("notice_kind") != "FAST_FLOW_FVG" or "fvg_bottom" in event
+            or event.get("stage") not in (None, "SHIFT", "CONFIRMATION")
+            or event.get("break_kind", "CHoCH") != "CHoCH"
+            or tf not in BREAK_PERIODS or side not in ("UP", "DOWN") or closed is None):
+        return None
+    origin, sweep = event.get("origin"), event.get("liquidity")
+    if not (origin or sweep) or event.get("level") is None or event.get("close") is None:
+        return None
+    from kairos_trade_card import clock, price
+
+    word = "COMPRA" if side == "UP" else "VENDA"
+    lines = [
+        f"👀 {pair} · PRIMEIRA QUEBRA {tf} · {word}",
+        f"CHoCH às {clock(closed)} Portugal · nível {price(event['level'])} · fechou {price(event['close'])}",
+    ]
+    if origin:
+        lines.append(f"Origem · {origin['tipo'].split('_')[0]} {origin['tf']} "
+                     f"{price(origin['bottom'])}–{price(origin['top'])}")
+    if sweep:
+        lines.append(f"Varredura · {price(sweep['level'])}")
+    lines.append("Aguardar plano e reteste.")
+    return f"FIRST_STRUCTURE_BREAK|{tf}|{side}|{closed}", "\n".join(lines)

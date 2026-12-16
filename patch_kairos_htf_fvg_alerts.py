@@ -50,8 +50,21 @@ def _kairos_deliver_fvg_once(pair, event, message):
                 if not row:
                     conn.execute('INSERT INTO kairos_fvg_delivery VALUES (?,?,?,?)', (pair,event['key'],touch_ts,'PENDING'))
                 status = 'CONTEXT_ONLY' if missing else 'DELIVERED'
-                if not missing and not send_telegram(message):
-                    return False
+                if not missing:
+                    chart = event.get('_chart_candles')
+                    if chart:
+                        import kairos_trade_card
+                        message = kairos_trade_card.caption(pair, event)
+                        try:
+                            png = kairos_trade_card.render(pair, event, chart)
+                        except Exception as exc:
+                            print(f'[KAIROS_CARD] render error: {type(exc).__name__}', flush=True)
+                            png = None
+                        sent = send_telegram_photo(message, png) if png else send_telegram(message)
+                    else:
+                        sent = send_telegram(message)
+                    if not sent:
+                        return False
                 conn.execute("UPDATE kairos_fvg_delivery SET status=? WHERE pair=? AND event_key=?",
                              (status, pair, event['key']))
         bottom = event.get('fvg_bottom', event.get('bottom'))
@@ -76,6 +89,9 @@ def _kairos_send_fvg_events(pair, result, cutoff):
         ts=event.get('confirmation_close_ts') or event.get('touch_close_ts')
         if ts is None or ts > cutoff:
             continue
+        candles = (result.get('_fast_chart_candles') or {}).get(event.get('tf'))
+        if event.get('notice_kind') == 'FAST_FLOW_FVG' and 'fvg_bottom' in event and candles:
+            event = dict(event, _chart_candles=candles)
         msg=format_fvg_touch_message(pair,event)
         if not _kairos_deliver_fvg_once(pair,event,msg):
             delivered=False

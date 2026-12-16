@@ -2112,7 +2112,7 @@ def _kairos_live_scanner_loop():
                         print(f'[KAIROS_DAILY_BRIEF] submit error pair={pair}: {type(daily_exc).__name__}',flush=True)
                     try:
                         from kairos_capture_chains import submit as submit_capture_chains
-                        submit_capture_chains(pair,send_telegram)
+                        submit_capture_chains(pair, send_telegram, photo_sender=send_telegram_photo)
                     except Exception as chain_exc:
                         print(f'[KAIROS_CAPTURE_CHAIN] submit error pair={pair}: {type(chain_exc).__name__}',flush=True)
 

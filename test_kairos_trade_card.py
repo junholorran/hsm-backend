@@ -31,3 +31,39 @@ def test_card_uses_existing_levels_and_excludes_future_candles():
     text = caption("SOLUSD", event)
     assert "Entrada 55,67  |  Stop 55,8  |  Alvo 1R 55,54" in text
     assert "DEMO / MANUAL" not in text
+
+
+def test_m15_delivery_frozen_through_retry_without_calculating_stop_or_target(tmp_path, monkeypatch):
+    import json
+    from contextlib import closing
+    from unittest.mock import Mock
+
+    import kairos_capture_chains as chains
+    from test_compact_entry_notice import proof
+
+    monkeypatch.setattr(chains, "enabled", lambda: True)
+    monkeypatch.setattr(chains.primary, "enabled", lambda: True)
+    event = proof(stage="M15_ARMADO")
+    event["observed_ts"] = event["break_ts"] + 300_000
+    monkeypatch.setattr(chains.time, "time", lambda: event["observed_ts"] / 1000)
+    bar = dict(t=event["break_ts"]-900_000, o=721.5, h=733, l=721, c=732.5)
+    path = str(tmp_path / "out.db")
+    with closing(chains._db(path)) as db, db:
+        db.execute("INSERT INTO chain_outbox (key,pair,payload) VALUES (?,?,?)",
+                   (event["key"], event["pair"], json.dumps(event)))
+        db.execute("INSERT INTO chain_notice_context VALUES (?,?)",
+                   (event["pair"], json.dumps({"m15_chart": [bar]})))
+
+    text = Mock(return_value=True)
+    photo = Mock(side_effect=[False, True])
+    assert not chains.deliver(event["pair"], text, path, photo_sender=photo)
+    with closing(chains._db(path)) as db, db:
+        db.execute("DELETE FROM chain_notice_context")
+    assert chains.deliver(event["pair"], text, path, photo_sender=photo)
+    assert chains.deliver(event["pair"], text, path, photo_sender=photo)
+    assert photo.call_count == 2 and photo.call_args_list[0] == photo.call_args_list[1]
+    caption_text, png = photo.call_args.args
+    assert "COMPRA M15" in caption_text and "Proteção de referência 717,23" in caption_text
+    assert "Alvo" not in caption_text and "Stop" not in caption_text
+    Image.open(BytesIO(png)).verify()
+    text.assert_not_called()

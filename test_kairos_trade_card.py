@@ -67,3 +67,23 @@ def test_m15_delivery_frozen_through_retry_without_calculating_stop_or_target(tm
     assert "Alvo" not in caption_text and "Stop" not in caption_text
     Image.open(BytesIO(png)).verify()
     text.assert_not_called()
+
+
+def test_first_break_label_waits_for_confirmed_gap_and_relevant_sweep():
+    from kairos_fast_flow_watch import confirmed_first_break_setup
+
+    event = dict(tf="M1", direction="DOWN", stage="SHIFT", break_ts=180_000,
+                 fvg_break_ts=180_000, fvg_break_kind="CHoCH", fvg_break_level=55.68,
+                 fvg_displacement=True, fvg_bottom=55.67, fvg_top=55.74, protection=55.80,
+                 confirmation_close_ts=240_000,
+                 origin=dict(tf="H1", tipo="FVG_bearish", bottom=55.77, top=55.80, touch_close_ts=60_000),
+                 liquidity=dict(tf="H1", tipo="H1_HIGH", level=55.76, sweep_ts=60_000, reclaim_ts=60_000))
+    assert confirmed_first_break_setup(event)
+    assert "PRIMEIRA QUEBRA M1" in caption("SOLUSD", event)
+
+    for change in (dict(origin=None), dict(liquidity=None), dict(fvg_displacement=False),
+                   dict(confirmation_close_ts=180_000),
+                   dict(liquidity=dict(event["liquidity"], tf="M15")),
+                   dict(liquidity=dict(event["liquidity"], sweep_ts=0)),
+                   dict(liquidity=dict(event["liquidity"], reclaim_ts=180_000))):
+        assert not confirmed_first_break_setup(dict(event, **change))

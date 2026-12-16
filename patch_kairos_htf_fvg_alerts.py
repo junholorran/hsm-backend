@@ -84,19 +84,10 @@ def _kairos_deliver_fvg_once(pair, event, message):
 def _kairos_send_fvg_events(pair, result, cutoff):
     """Separate FVG context stream. FVG is never treated as liquidity or entry."""
     from kairos_htf_fvg_alerts import format_fvg_touch_message
-    from kairos_fast_flow_watch import first_break_notice
     delivered=True
     for event in list(result.get('htf_fvg_touch_events') or [])+list(result.get('htf_fvg_structure_events') or []):
         ts=event.get('confirmation_close_ts') or event.get('touch_close_ts')
         if ts is None or ts > cutoff:
-            continue
-        if first := first_break_notice(pair, event):
-            key, message = first
-            if cutoff - event['break_ts'] > 60_000:
-                message += '\nConfirmação anterior · conferir o estado atual.'
-            notice = dict(event, key=key, notice_kind='FIRST_STRUCTURE_BREAK')
-            if not _kairos_deliver_fvg_once(pair, notice, message):
-                delivered = False
             continue
         candles = (result.get('_fast_chart_candles') or {}).get(event.get('tf'))
         if event.get('notice_kind') == 'FAST_FLOW_FVG' and 'fvg_bottom' in event and candles:

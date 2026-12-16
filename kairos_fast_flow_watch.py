@@ -291,6 +291,8 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
     episode_breaks = {(e["tf"], e.get("break_ts")) for e in episodes if "fvg_bottom" not in e}
     episode_zones = {(e["tf"], e["fvg_break_ts"]) for e in episodes if "fvg_bottom" in e}
     for tf, (rows, events) in structures.items():
+        if tf == "M15":
+            continue
         duration = BREAK_PERIODS[tf]
         for index, event in enumerate(events):
             closed = event["close_ts"]
@@ -311,8 +313,6 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                           h1_conflict=h1_conflict, liquidity=liquidity, displacement=displacement)
             if (tf, closed) not in episode_breaks:
                 out.append(report)
-            if tf == "M15":
-                continue  # The primary M15 engine authorizes plans and selects their FVG.
             for leg_break in events[index:]:
                 # A subsequent BOS may supply the imbalance when the first
                 # CHoCH left none, while structure is still in the same leg.
@@ -420,30 +420,27 @@ def format_watch(pair, event):
 
 
 
-def first_break_notice(pair, event):
-    """Announce a confirmed reversal tied to an existing reaction, before entry."""
-    tf = event.get("tf")
-    side = event.get("direction")
-    closed = event.get("break_ts")
-    if (event.get("notice_kind") != "FAST_FLOW_FVG" or "fvg_bottom" in event
+def confirmed_first_break_setup(event):
+    """Recognize the complete reversal sequence on an already ready scalp."""
+    if (event.get("fvg_break_kind") != "CHoCH"
             or event.get("stage") not in (None, "SHIFT", "CONFIRMATION")
-            or event.get("break_kind", "CHoCH") != "CHoCH"
-            or tf not in BREAK_PERIODS or side not in ("UP", "DOWN") or closed is None):
-        return None
-    origin, sweep = event.get("origin"), event.get("liquidity")
-    if not (origin or sweep) or event.get("level") is None or event.get("close") is None:
-        return None
-    from kairos_trade_card import clock, price
+            or event.get("tf") not in ("M1", "M5")
+            or scalp_plan_requirements(event)):
+        return False
 
-    word = "COMPRA" if side == "UP" else "VENDA"
-    lines = [
-        f"👀 {pair} · PRIMEIRA QUEBRA {tf} · {word}",
-        f"CHoCH às {clock(closed)} Portugal · nível {price(event['level'])} · fechou {price(event['close'])}",
-    ]
-    if origin:
-        lines.append(f"Origem · {origin['tipo'].split('_')[0]} {origin['tf']} "
-                     f"{price(origin['bottom'])}–{price(origin['top'])}")
-    if sweep:
-        lines.append(f"Varredura · {price(sweep['level'])}")
-    lines.append("Aguardar plano e reteste.")
-    return f"FIRST_STRUCTURE_BREAK|{tf}|{side}|{closed}", "\n".join(lines)
+    origin = event.get("origin") or {}
+    sweep = event.get("liquidity") or {}
+    side = event.get("direction")
+    sweep_types = (LOW_LEVELS | {"H1_LOW"}) if side == "UP" else (HIGH_LEVELS | {"H1_HIGH"})
+    if (origin.get("tf") not in ORIGINS or ZONE_SIDES.get(origin.get("tipo")) != side
+            or sweep.get("tf") not in (*ORIGINS, "MN") or sweep.get("tipo") not in sweep_types):
+        return False
+
+    touch = origin.get("touch_close_ts")
+    breached = sweep.get("sweep_ts")
+    reclaimed = sweep.get("reclaim_ts")
+    broken = event.get("fvg_break_ts")
+    ready = event.get("confirmation_close_ts")
+    if any(ts is None for ts in (touch, breached, reclaimed, broken, ready)):
+        return False
+    return touch <= breached <= reclaimed < broken < ready

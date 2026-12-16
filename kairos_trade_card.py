@@ -21,7 +21,9 @@ def caption(pair, event):
     entry = event["fvg_top"] if up else event["fvg_bottom"]
     stop = event["protection"]
     continuation = event["fvg_break_kind"] == "BOS"
-    title = "CONTINUAÇÃO" if continuation else "SCALP"
+    from kairos_fast_flow_watch import confirmed_first_break_setup
+    first_break = confirmed_first_break_setup(event)
+    title = "CONTINUAÇÃO" if continuation else "PRIMEIRA QUEBRA" if first_break else "SCALP"
     origin = event.get("origin") or {}
     sweep = event.get("liquidity") or {}
     lines = [

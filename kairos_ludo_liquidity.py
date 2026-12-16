@@ -24,6 +24,44 @@ def _closed(rows, duration, cutoff):
     return cs
 
 
+def _confirmed_pivot(native, idx, side):
+    if not 0 < idx < len(native) - 1:
+        return False
+    left, bar, right = native[idx - 1:idx + 2]
+    if side == 'HIGH':
+        return bar['h'] > left['h'] and right['h'] <= bar['h']
+    return bar['l'] < left['l'] and right['l'] >= bar['l']
+
+
+def swing_inventory(tf_map, cutoff):
+    """Report the latest confirmed native Ludo swing on each side."""
+    inventory = {}
+    for tf in ('H4', 'H1'):
+        duration = DURATIONS[tf]
+        native = _closed(tf_map.get(tf) or [], duration, cutoff)
+        if not native:
+            inventory[tf] = {'status': 'NO_CONTIGUOUS_CLOSED_DATA', 'high': None, 'low': None}
+            continue
+        snapshot = structure_snapshot(native, duration, cutoff, include_levels=True)
+        positions = {c['t']: idx for idx, c in enumerate(native)}
+        swings = {'status': snapshot['status'], 'high': None, 'low': None}
+        for level in reversed(snapshot.get('levels', [])):
+            side = level['side'].lower()
+            idx = positions[level['origin_ts']]
+            if swings[side] is not None or not _confirmed_pivot(native, idx, level['side']):
+                continue
+            swings[side] = {
+                'price': level['level'],
+                'origin_ts': level['origin_ts'],
+                'confirmed_ts': max(level['known_ts'], native[idx + 1]['t'] + duration),
+                'active_in_structure': level['active_until_ts'] is None,
+            }
+            if swings['high'] is not None and swings['low'] is not None:
+                break
+        inventory[tf] = swings
+    return inventory
+
+
 def captures(tf_map, cutoff):
     """Return immutable first captures with availability preceding the raid.
 
@@ -45,12 +83,8 @@ def captures(tf_map, cutoff):
             identity=(tf,side,origin,price)
             if identity in seen:continue
             seen.add(identity)
-            if idx==0 or idx+1>=len(native) or m15[0]['t']>origin:continue
-            left,bar,right=native[idx-1:idx+2]
-            pivot=(bar['h']>left['h'] and right['h']<=bar['h'] if side=='HIGH'
-                   else bar['l']<left['l'] and right['l']>=bar['l'])
-            if not pivot:continue
-            known=max(level['known_ts'],right['t']+duration)
+            if m15[0]['t']>origin or not _confirmed_pivot(native, idx, side):continue
+            known=max(level['known_ts'],native[idx+1]['t']+duration)
             # Search from the origin, not from confirmation: a level raided
             # before it was available must never be resurrected as intact.
             cross=next((c for c in m15 if c['t']>=origin+duration and

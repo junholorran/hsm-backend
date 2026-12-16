@@ -687,6 +687,8 @@ def scan(pair, tf_map, cutoff, decision, engine, path=DEFAULT_PATH):
                                        observed_ts=observed_now, direction=model['direction'],
                                        causal_policy_version=CAUSAL_POLICY_VERSION, model=model,
                                        entry_authorized=False))
+            context['m15_chart'] = [bar for bar in (tf_map.get('M15') or [])
+                                    if bar['t'] + M15 <= cutoff][-42:]
             context['range_model_asof'] = cutoff
             context.setdefault('notice_since',notice_since)
             db.execute('INSERT OR REPLACE INTO chain_notice_context VALUES(?,?)',(pair,json.dumps(context)))
@@ -795,7 +797,7 @@ def _entry_notice_allowed(event):
     return event.get('stage') not in ('M15_ARMADO','M5_ARMADO','RETESTE_OBSERVADO') or _entry_fvg(event.get('zone'))
 
 
-def deliver(pair, sender, path=DEFAULT_PATH):
+def deliver(pair, sender, path=DEFAULT_PATH, *, photo_sender=None):
     if not enabled() or pair not in PAIRS:
         return False
     from kairos_alert_presentation import bundle_events
@@ -835,7 +837,7 @@ def deliver(pair, sender, path=DEFAULT_PATH):
         for group in update_groups(bundle_events(pending)):
             key=hashlib.sha256(json.dumps([pair,group['seqs']],separators=(',',':')).encode()).hexdigest()
             db.execute('INSERT OR IGNORE INTO chain_delivery_batches(key,pair,pages,seqs,observed_ts,policy_version) VALUES(?,?,?,?,?,?)',
-                       (key,pair,json.dumps(format_pair_update(pair,group['groups'],context),ensure_ascii=False),
+                       (key,pair,json.dumps(format_pair_update(pair,group['groups'],context,with_cards=photo_sender is not None),ensure_ascii=False),
                         json.dumps(group['seqs']),max(e['observed_ts'] for g in group['groups'] for e in g['events']),CAUSAL_POLICY_VERSION))
         db.commit()
         batches=db.execute('SELECT key,pages,seqs,acknowledged,observed_ts,policy_version FROM chain_delivery_batches WHERE pair=? AND complete=0 ORDER BY rowid',(pair,)).fetchall()
@@ -849,10 +851,29 @@ def deliver(pair, sender, path=DEFAULT_PATH):
                 continue
             while acknowledged < len(pages):
                 page=pages[acknowledged]
-                if observed is not None and int(time.time()*1000)-observed>M15 and 'Aviso histórico' not in page:
-                    page='⚠️ Entrega atrasada — evento histórico; confirme o estado atual antes de agir.\n'+page
-                if sender(page) is not True:
-                    return False
+                late = observed is not None and int(time.time()*1000)-observed > M15
+                prefix = '⚠️ Entrega atrasada — evento histórico; confirme o estado atual antes de agir.\n'
+                if isinstance(page, dict):
+                    from kairos_trade_card import render
+                    try:
+                        png = render(pair, page['card'], page['candles']) if photo_sender else None
+                    except Exception as exc:
+                        print(f'[KAIROS_CARD] M15 render error: {type(exc).__name__}', flush=True)
+                        png = None
+                    if png:
+                        if photo_sender((prefix if late else '') + page['caption'], png) is not True:
+                            return False
+                    else:
+                        pages[acknowledged:acknowledged+1] = page['fallback']
+                        db.execute('UPDATE chain_delivery_batches SET pages=? WHERE key=?',
+                                   (json.dumps(pages, ensure_ascii=False), key))
+                        db.commit()
+                        continue
+                else:
+                    if late and 'Aviso histórico' not in page:
+                        page = prefix + page
+                    if sender(page) is not True:
+                        return False
                 acknowledged+=1
                 db.execute('UPDATE chain_delivery_batches SET acknowledged=? WHERE key=?',(acknowledged,key))
                 if acknowledged==len(pages):
@@ -864,7 +885,7 @@ def deliver(pair, sender, path=DEFAULT_PATH):
 
 
 
-def _drain(sender, path):
+def _drain(sender, path, photo_sender):
     global _WORKER
     while True:
         with _QUEUE_LOCK:
@@ -873,19 +894,19 @@ def _drain(sender, path):
                 return
             pair = _PENDING.pop()
         try:
-            deliver(pair, sender, path)
+            deliver(pair, sender, path, photo_sender=photo_sender)
         except Exception as exc:
             print(f'[KAIROS_CAPTURE_CHAIN] delivery error pair={pair}: {type(exc).__name__}', flush=True)
 
 
-def submit(pair, sender, path=DEFAULT_PATH):
+def submit(pair, sender, path=DEFAULT_PATH, *, photo_sender=None):
     global _WORKER
     if not enabled() or pair not in PAIRS:
         return
     with _QUEUE_LOCK:
         _PENDING.add(pair)
         if _WORKER is None:
-            _WORKER = threading.Thread(target=_drain, args=(sender, path), daemon=True)
+            _WORKER = threading.Thread(target=_drain, args=(sender, path, photo_sender), daemon=True)
             _WORKER.start()
 
 print('[KAIROS_PLAN_LIFECYCLE] mode=2 scope=ARMED_PRIMARY_LUDO_FVG context_changes=WARN price_and_data_safeguards=UNCHANGED',flush=True)

@@ -277,7 +277,7 @@ def format_entry_notice(events,now_ts=None):
     return _pages(lines,'🎯 KAIROS | PREPARAR ORDEM LIMITE' if new_plan else '🔍 KAIROS | REFINAMENTO DO MESMO PLANO')
 
 
-def format_pair_update(pair,groups,context,now_ts=None):
+def format_pair_update(pair,groups,context,now_ts=None,*,with_cards=False):
     # Ready plans get their own short message, outside the context envelope.
     entries={};others=[]
     from kairos_notice_brief import plan_ref
@@ -309,7 +309,13 @@ def format_pair_update(pair,groups,context,now_ts=None):
     if not entries:
         return [page for events in brief_groups(others or groups) for page in brief(events)]
     pages=[]
-    for events in entries.values():pages.extend(format_entry_notice(events,now_ts))
+    for events in entries.values():
+        text_pages = format_entry_notice(events, now_ts)
+        card = None
+        if with_cards:
+            from kairos_trade_card import m15_page
+            card = m15_page(events, context.get('m15_chart'), text_pages)
+        pages.extend([card] if card else text_pages)
     if others:
         pages.extend(page for events in brief_groups(others) for page in brief(events))
     return pages

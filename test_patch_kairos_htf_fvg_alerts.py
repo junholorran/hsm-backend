@@ -45,3 +45,33 @@ def test_fast_observation_is_logged_without_sending_and_plan_is_delivered(tmp_pa
     assert deliver('BTCUSD', qualified, 'plan')
     assert deliver('BTCUSD', qualified, 'plan')
     assert sent == ['plan']
+
+
+def test_scalp_photo_is_retried_and_only_acknowledged_on_success(tmp_path):
+    import sqlite3
+    from unittest.mock import Mock
+
+    photo = Mock(side_effect=[False, True])
+    text = Mock(return_value=True)
+    scope = dict(sqlite3=sqlite3, DB_FILE=str(tmp_path / 'alerts.db'),
+                 _KAIROS_LIVE_STARTED_TS=0, _KAIROS_LIVE_PAIRS=('SOLUSD',),
+                 send_telegram=text, send_telegram_photo=photo)
+    source = (
+        '_KAIROS_SETUP_SEEN={pair:set() for pair in _KAIROS_LIVE_PAIRS}\n'
+        'def loop():\n'
+        '                    delivered = _kairos_send_capture_events(pair, r, cycle_started_ms)\n'
+    )
+    exec(patch_app_source(source), scope)
+    event = dict(key='photo', notice_kind='FAST_FLOW_FVG', tf='M1', direction='DOWN',
+                 confirmation_close_ts=180_000, fvg_break_ts=120_000,
+                 fvg_break_kind='CHoCH', fvg_break_level=55.68,
+                 liquidity={'tf': 'H1', 'tipo': 'SWING_HIGH', 'level': 55.76, 'reclaim_ts': 60_000},
+                 fvg_bottom=55.67, fvg_top=55.74, fvg_displacement=True, protection=55.8,
+                 _chart_candles=[{'t': 120_000, 'o': 55.67, 'h': 55.67, 'l': 55.61, 'c': 55.63}])
+    deliver = scope['_kairos_deliver_fvg_once']
+    assert not deliver('SOLUSD', event, 'original')
+    assert deliver('SOLUSD', event, 'original')
+    assert deliver('SOLUSD', event, 'original')
+    assert photo.call_count == 2
+    assert photo.call_args.args[1].startswith(b'\x89PNG')
+    text.assert_not_called()

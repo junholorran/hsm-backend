@@ -3544,6 +3544,7 @@ def _kairos_scan_latest_closed(pair, observed_ts, phase_state):
                     fast_map = dict(tf_map, M1=fast_minutes)
                     maps = _kairos_build_mtf_map(tf_map)
                     result['htf_fvg_structure_events'].extend(build_events(maps, fast_map, fast_cutoff, fast_liquidity))
+                    result['_fast_chart_candles'] = {tf: fast_map[tf][-280:] for tf in ('M1', 'M5')}
                 except Exception as fast_exc:
                     print(f'[KAIROS_FAST_FLOW] pair={pair} error={type(fast_exc).__name__}',flush=True)
             return result

@@ -232,6 +232,22 @@ def send_telegram(message):
         return False
 
 
+def send_telegram_photo(caption, png):
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        return False
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto",
+            data={"chat_id": TELEGRAM_CHAT_ID, "caption": caption},
+            files={"photo": ("kairos.png", png, "image/png")},
+            timeout=10,
+        )
+        return response.status_code == 200 and response.json().get("ok") is True
+    except (requests.RequestException, ValueError) as exc:
+        print(f"[KAIROS_CARD] delivery error: {type(exc).__name__}", flush=True)
+        return False
+
+
 def check_alerts_inline():
     try:
         with sqlite3.connect(DB_FILE) as conn:

@@ -804,12 +804,10 @@ def message(event):
     return '\n\n'.join(format_chain_events([event]))
 
 
-def _entry_notice_allowed(event):
+def _entry_notice_allowed(event, *, emit_legacy_plans=True):
     stage = event.get('stage')
-    if stage in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):
-        from kairos_unified_flow import mode
-        if mode() == 'LIVE':
-            return False
+    if not emit_legacy_plans and stage in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):
+        return False
     if stage in ('M15_QUEBRA', 'M5_ANTECIPADO', 'M5_ANTECIPADO_INVALIDADO'):
         return False
     if stage not in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):
@@ -821,7 +819,7 @@ def _entry_notice_allowed(event):
     return event.get('stage') not in ('M15_ARMADO','M5_ARMADO','RETESTE_OBSERVADO') or _entry_fvg(event.get('zone'))
 
 
-def deliver(pair, sender, path=DEFAULT_PATH, *, photo_sender=None):
+def deliver(pair, sender, path=DEFAULT_PATH, *, photo_sender=None, emit_legacy_plans=True):
     if not enabled() or pair not in PAIRS:
         return False
     from kairos_alert_presentation import bundle_events
@@ -837,7 +835,8 @@ def deliver(pair, sender, path=DEFAULT_PATH, *, photo_sender=None):
         for key, source in db.execute('SELECT key,seqs FROM chain_delivery_batches WHERE pair=? AND complete=0', (pair,)).fetchall():
             seqs=json.loads(source)
             sources=[db.execute('SELECT payload FROM chain_outbox WHERE seq=?',(seq,)).fetchone() for seq in seqs]
-            if any(row and not _entry_notice_allowed(json.loads(row[0])) for row in sources):
+            if any(row and not _entry_notice_allowed(
+                json.loads(row[0]), emit_legacy_plans=emit_legacy_plans) for row in sources):
                 db.executemany('UPDATE chain_outbox SET ack=2 WHERE seq=? AND ack=0',[(seq,) for seq in seqs])
                 db.execute('UPDATE chain_delivery_batches SET complete=1 WHERE key=?',(key,))
                 print(f'[KAIROS_CAPTURE_CHAIN] suppressed_entry_policy pair={pair} batch={key[:8]}',flush=True)
@@ -846,7 +845,8 @@ def deliver(pair, sender, path=DEFAULT_PATH, *, photo_sender=None):
         pending=[]
         for seq,payload in db.execute('SELECT seq,payload FROM chain_outbox WHERE pair=? AND ack=0 ORDER BY seq',(pair,)).fetchall():
             event=json.loads(payload)
-            if event.get('causal_policy_version') != CAUSAL_POLICY_VERSION or not _entry_notice_allowed(event):
+            if event.get('causal_policy_version') != CAUSAL_POLICY_VERSION or not _entry_notice_allowed(
+                    event, emit_legacy_plans=emit_legacy_plans):
                 db.execute('UPDATE chain_outbox SET ack=2 WHERE seq=?',(seq,))
                 print(f'[KAIROS_CAPTURE_CHAIN] suppressed_unqualified pair={pair} seq={seq}',flush=True)
             elif seq not in assigned:
@@ -918,7 +918,9 @@ def _drain(sender, path, photo_sender):
                 return
             pair = _PENDING.pop()
         try:
-            deliver(pair, sender, path, photo_sender=photo_sender)
+            from kairos_unified_flow import mode
+            deliver(pair, sender, path, photo_sender=photo_sender,
+                    emit_legacy_plans=mode() != 'LIVE')
         except Exception as exc:
             print(f'[KAIROS_CAPTURE_CHAIN] delivery error pair={pair}: {type(exc).__name__}', flush=True)
 

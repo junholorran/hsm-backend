@@ -85,6 +85,42 @@ def swing_inventory(tf_map, cutoff):
     return inventory
 
 
+def period_inventory(tf_map, cutoff, previous_levels):
+    """Add the second and third closed daily ranges for observation."""
+    levels = {level['type']: level for level in previous_levels}
+    duration = STRUCTURE_DURATIONS['D1']
+    daily = _closed(tf_map.get('D1') or [], duration, cutoff, native_alignment=True)
+    m15 = _closed(tf_map.get('M15') or [], M15, cutoff)
+    for days_ago in (2, 3):
+        if len(daily) < days_ago:
+            continue
+        origin = daily[-days_ago]
+        confirmed = origin['t'] + duration
+        for side, field, suffix in (('HIGH', 'h', 'HIGH'), ('LOW', 'l', 'LOW')):
+            kind = f'DAY_MINUS_{days_ago}_{suffix}'
+            price = origin[field]
+            if side == 'HIGH':
+                def crossed(candle):
+                    return candle['h'] > price
+            else:
+                def crossed(candle):
+                    return candle['l'] < price
+            older = next((candle for candle in daily[-days_ago + 1:]
+                          if (not m15 or candle['t'] < m15[0]['t']) and crossed(candle)), None)
+            intraday = next((candle for candle in m15
+                             if candle['t'] >= confirmed and crossed(candle)), None)
+            capture = older or intraday
+            source = 'D1' if older else 'M15' if intraday else None
+            state = 'CAPTURED' if capture else 'ACTIVE' if m15 and m15[0]['t'] <= confirmed else 'UNKNOWN'
+            levels[kind] = {
+                'tf': 'D1', 'type': kind, 'level': price, 'origin_ts': origin['t'],
+                'confirmed_ts': confirmed, 'state': state,
+                'captured_ts': capture['t'] if capture else None, 'captured_tf': source,
+                'capture_confirm_ts': capture['t'] + (duration if older else M15) if capture else None,
+            }
+    return levels
+
+
 def captures(tf_map, cutoff):
     """Return immutable first captures with availability preceding the raid.
 

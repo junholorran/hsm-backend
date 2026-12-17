@@ -147,7 +147,7 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
         rows = _closed(candles.get(tf, []), duration, cutoff)
         if rows:
             timeline.extend((event['close_ts'], duration, tf, rows, event)
-                            for event in structure_snapshot(rows, duration, cutoff)['events']
+                            for event in structure_snapshot(rows, duration, cutoff, include_protected=True)['events']
                             if event['close_ts'] >= cutoff - 2 * TOUCH_WINDOW - RETRY_WINDOW)
     progress = {}
     selected = {}
@@ -179,13 +179,16 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                 result.append(dict(base, key=f'UNIFIED|{sequence}|{tf}|SHIFT',
                                    confirmation_close_ts=closed, tipo='UNIFIED_SHIFT'))
         # Freeze the first qualifying zone even if it has already been consumed.
-        zone = break_fvg(rows, event, [], duration)
+        protected = event.get('protected_level', event.get('opposite_level'))
+        protected_origin = event.get('protected_origin_ts', event.get('opposite_origin_ts'))
+        causal_break = dict(event, opposite_level=protected)
+        zone = break_fvg(rows, causal_break, [], duration)
         if zone and zone['fvg_displacement'] is True:
             state['has_zone'] = True
             if (zone['confirmation_close_ts'] >= cutoff - RETRY_WINDOW
-                    and break_fvg(rows, event, minute, duration)):
+                    and break_fvg(rows, causal_break, minute, duration)):
                 result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
-                                   tipo='UNIFIED_ZONE'))
+                                   tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin))
     return sorted(result, key=lambda event: event['confirmation_close_ts'])
 
 
@@ -206,8 +209,13 @@ def format_notice(pair, event):
              f'{event["break_kind"]} em {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal']
     if 'fvg_bottom' in event:
         entry = event['fvg_top'] if side == 'COMPRA' else event['fvg_bottom']
+        stop = event['protection']
+        risk = abs(entry - stop)
         lines.extend([f'FVG {price(event["fvg_bottom"])}–{price(event["fvg_top"])} · limite {price(entry)}',
-                      f'Stop estrutural {price(event["protection"])} · execução manual'])
+                      f'Stop estrutural {price(stop)} · distância {price(risk)} ({risk / entry:.2%})'])
+        if event.get('protection_origin_ts') is not None:
+            lines.append(f'Pivô do stop: {stamp(event["protection_origin_ts"])} Portugal')
+        lines.append('Execução manual')
     else:
         lines.append('Aguardar FVG causal fechado · sem entrada')
     return '\n'.join(lines)

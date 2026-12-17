@@ -74,6 +74,9 @@ def _kairos_deliver_fvg_once(pair, event, message):
             detail = (f" scalp_plan={not missing} missing={missing!r}"
                       f" break_level={event.get('fvg_break_level', event.get('level'))}"
                       f" ready_ts={event.get('confirmation_close_ts')} stop={event.get('protection')}")
+        if event.get('notice_kind') == 'UNIFIED_FLOW':
+            detail += (f" sequence={event['sequence_id']} break_level={event['break_level']}"
+                       f" stop={event.get('protection')} stop_origin_ts={event.get('protection_origin_ts')}")
         print(f"[KAIROS_FVG] {status} pair={pair} tf={event.get('tf')} type={event.get('tipo')} zone={bottom}-{top} touch_ts={event.get('touch_close_ts')}{detail}", flush=True)
         return True
     except Exception as exc:

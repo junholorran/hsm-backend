@@ -12,6 +12,13 @@ from kairos_fvg_force_shadow import _metrics
 from kairos_htf_fvg_alerts import HTF_FVG_TFS, formation_close
 from kairos_ludo_structure import structure_snapshot
 
+MAX_SEND_AGE_MS = 90_000
+
+
+def delivery_age_ms(event, now_ms):
+    return max(0, now_ms - event['confirmation_close_ts'])
+
+
 PRIORITY = {tf: len(HTF_FVG_TFS) - i for i, tf in enumerate(HTF_FVG_TFS)}
 
 
@@ -101,30 +108,36 @@ def _accepted_origins(minute, levels, cutoff):
         if known < minute[0]['t'] and (minute[0]['o'] > value if up else minute[0]['o'] < value):
             continue
         crossed = None
+        accepted = None
         for bar in minute:
             if bar['t'] < known:
                 continue
-            if crossed is None:
-                beyond = bar['h'] > value if up else bar['l'] < value
-                if not beyond:
-                    continue
-                if not (bar['c'] > value if up else bar['c'] < value):
-                    break
-                crossed = bar['t'] + MINUTE
+            closed = bar['t'] + MINUTE
+            outside = bar['c'] > value if up else bar['c'] < value
+            if not outside:
+                if accepted is not None:
+                    yield dict(accepted, expires_ts=closed)
+                accepted = None
+                crossed = None
                 continue
-            if not (bar['c'] > value if up else bar['c'] < value):
-                break
-            if bar['l'] <= value if up else bar['h'] >= value:
-                confirmed = bar['t'] + MINUTE
-                if confirmed >= since and confirmed - crossed <= TOUCH_WINDOW:
-                    yield dict(id=_id('ACCEPTANCE', tf, kind, value, crossed),
-                               tf=tf, kind=kind, ts=confirmed, price=value,
-                               side='UP' if up else 'DOWN',
-                               sweep=dict(sweep_ts=crossed), accepted=True)
-                break
+            if crossed is None:
+                crossed = closed
+                continue
+            tested = bar['l'] <= value if up else bar['h'] >= value
+            if accepted is None and tested and closed >= since and closed - crossed <= TOUCH_WINDOW:
+                accepted = dict(id=_id('ACCEPTANCE', tf, kind, value, crossed),
+                                tf=tf, kind=kind, ts=closed, price=value,
+                                side='UP' if up else 'DOWN',
+                                sweep=dict(sweep_ts=crossed), accepted=True)
+        if accepted is not None:
+            yield accepted
+
 
 def _qualifies(origin, event):
-    if not 0 < event['close_ts'] - origin['ts'] <= TOUCH_WINDOW:
+    closed = event['close_ts']
+    if not 0 < closed - origin['ts'] <= TOUCH_WINDOW:
+        return False
+    if origin.get('expires_ts', closed + 1) <= closed:
         return False
     up = event['side'] == 'UP'
     if 'sweep' in origin:
@@ -189,7 +202,8 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                     and break_fvg(rows, causal_break, minute, duration)):
                 result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
                                    tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin))
-    return sorted(result, key=lambda event: event['confirmation_close_ts'])
+    active = [event for event in result if event['origin'].get('expires_ts', cutoff + 1) > cutoff]
+    return sorted(active, key=lambda event: event['confirmation_close_ts'])
 
 
 def format_notice(pair, event):

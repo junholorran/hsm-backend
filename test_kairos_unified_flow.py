@@ -71,6 +71,27 @@ class UnifiedFlowTest(unittest.TestCase):
         self.assertTrue(origin['accepted'])
         self.assertEqual(origin['side'], 'DOWN')
 
+    def test_failed_acceptance_expires_and_new_break_requires_its_own_retest(self):
+        minute = flow.MINUTE
+        level = {'tf': 'H1', 'type': 'LUDO_SWING_HIGH', 'confirmed_ts': 0, 'level': 53.02}
+        rows = [candle(0, low=52, high=53, close=52.9),
+                candle(minute, low=52.9, high=55, close=54),
+                candle(2 * minute, low=53, high=55, close=54),
+                candle(3 * minute, low=52.5, high=54, close=52.9),
+                candle(4 * minute, low=52.9, high=55, close=54)]
+        stale, = flow._accepted_origins(rows, [level], 5 * minute)
+        self.assertEqual(stale['expires_ts'], 4 * minute)
+        self.assertFalse(flow._qualifies(stale, {'close_ts': 5 * minute, 'side': 'UP', 'close': 54}))
+        rows.append(candle(5 * minute, low=53.01, high=54.1, close=53.8))
+        _, latest = flow._accepted_origins(rows, [level], 6 * minute)
+        self.assertNotEqual(stale['id'], latest['id'])
+        self.assertTrue(flow._qualifies(latest, {'close_ts': 7 * minute, 'side': 'UP', 'close': 54}))
+
+    def test_delivery_age_uses_native_confirmation_not_original_capture(self):
+        notice = {'confirmation_close_ts': 100000, 'break_ts': 0}
+        self.assertLessEqual(flow.delivery_age_ms(notice, 130000), flow.MAX_SEND_AGE_MS)
+        self.assertGreater(flow.delivery_age_ms(notice, 760000), flow.MAX_SEND_AGE_MS)
+
     def test_monthly_order_block_only_touches_after_native_close(self):
         import datetime
         utc = datetime.timezone.utc

@@ -40,10 +40,20 @@ def _kairos_deliver_fvg_once(pair, event, message):
             conn.execute("CREATE TABLE IF NOT EXISTS kairos_fvg_delivery (pair TEXT NOT NULL, event_key TEXT NOT NULL, touch_ts INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY (pair,event_key))")
             conn.execute('BEGIN IMMEDIATE')
             row=conn.execute('SELECT status FROM kairos_fvg_delivery WHERE pair=? AND event_key=?', (pair,event['key'])).fetchone()
-            if row and row[0] in ('DELIVERED','PRE_BOOT_BASELINE','CONTEXT_ONLY'):
+            if row and row[0] in ('DELIVERED','PRE_BOOT_BASELINE','CONTEXT_ONLY','STALE'):
                 return True
             touch_ts=int(event.get('confirmation_close_ts') or event['touch_close_ts'])
-            if not row and touch_ts < _KAIROS_LIVE_STARTED_TS:
+            age = None
+            if event.get('notice_kind') == 'UNIFIED_FLOW':
+                from kairos_unified_flow import MAX_SEND_AGE_MS, delivery_age_ms
+                age = delivery_age_ms(event, int(time.time() * 1000))
+            if age is not None and age > MAX_SEND_AGE_MS:
+                conn.execute(
+                    "INSERT OR REPLACE INTO kairos_fvg_delivery VALUES (?,?,?,?)",
+                    (pair, event['key'], touch_ts, 'STALE'),
+                )
+                status = 'STALE'
+            elif not row and touch_ts < _KAIROS_LIVE_STARTED_TS:
                 conn.execute('INSERT INTO kairos_fvg_delivery VALUES (?,?,?,?)', (pair,event['key'],touch_ts,'PRE_BOOT_BASELINE'))
                 status='PRE_BOOT_BASELINE'
             else:
@@ -76,7 +86,8 @@ def _kairos_deliver_fvg_once(pair, event, message):
                       f" ready_ts={event.get('confirmation_close_ts')} stop={event.get('protection')}")
         if event.get('notice_kind') == 'UNIFIED_FLOW':
             detail += (f" sequence={event['sequence_id']} break_level={event['break_level']}"
-                       f" stop={event.get('protection')} stop_origin_ts={event.get('protection_origin_ts')}")
+                       f" stop={event.get('protection')} stop_origin_ts={event.get('protection_origin_ts')}"
+                       f" age_ms={age}")
         print(f"[KAIROS_FVG] {status} pair={pair} tf={event.get('tf')} type={event.get('tipo')} zone={bottom}-{top} touch_ts={event.get('touch_close_ts')}{detail}", flush=True)
         return True
     except Exception as exc:

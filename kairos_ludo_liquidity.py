@@ -6,16 +6,18 @@ turn before the first strict M15 crossing. No old level gets a new capture.
 """
 import math
 
-from kairos_ludo_structure import structure_snapshot
+from kairos_ludo_structure import DURATIONS as STRUCTURE_DURATIONS, structure_snapshot
 
 DURATIONS={'H4':14400000,'H1':3600000,'M15':900000}
 M15=900000
 
 
-def _closed(rows, duration, cutoff):
+def _closed(rows, duration, cutoff, *, native_alignment=False):
     cs=[c for c in rows if isinstance(c,dict) and isinstance(c.get('t'),(int,float))
         and math.isfinite(c['t']) and c['t']+duration<=cutoff]
-    if (not cs or cs[-1]['t']+duration!=cutoff//duration*duration
+    alignment = cs[0]['t'] % duration if cs and native_alignment else 0
+    expected_close = cutoff - (cutoff - alignment) % duration
+    if (not cs or cs[-1]['t']+duration!=expected_close
             or any(b['t']-a['t']!=duration for a,b in zip(cs,cs[1:]))):
         return []
     if any(not all(isinstance(c.get(k),(int,float)) and math.isfinite(c[k]) for k in ('o','h','l','c'))
@@ -36,9 +38,9 @@ def _confirmed_pivot(native, idx, side):
 def swing_inventory(tf_map, cutoff):
     """Report the latest confirmed native Ludo swing on each side."""
     inventory = {}
-    for tf in ('H4', 'H1'):
-        duration = DURATIONS[tf]
-        native = _closed(tf_map.get(tf) or [], duration, cutoff)
+    for tf in ('W1', 'D1', 'H4', 'H1'):
+        duration = STRUCTURE_DURATIONS[tf]
+        native = _closed(tf_map.get(tf) or [], duration, cutoff, native_alignment=True)
         if not native:
             inventory[tf] = {'status': 'NO_CONTIGUOUS_CLOSED_DATA', 'high': None, 'low': None}
             continue

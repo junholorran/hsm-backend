@@ -92,6 +92,23 @@ class UnifiedFlowTest(unittest.TestCase):
         self.assertLessEqual(flow.delivery_age_ms(notice, 130000), flow.MAX_SEND_AGE_MS)
         self.assertGreater(flow.delivery_age_ms(notice, 760000), flow.MAX_SEND_AGE_MS)
 
+    def test_old_fvg_touch_cannot_hide_recent_interaction(self):
+        minute = flow.MINUTE
+        cutoff = 500 * minute
+        maps = {'H1': {'zones': [{
+            'tipo': 'FVG_bearish', 'state': 'ATIVA', 'ludo_fvg': True,
+            'created_ts': 0, 'bottom': 52, 'top': 53,
+        }]}}
+        rows = [candle(i * minute, low=50, high=51, close=50.5)
+                for i in range(500)]
+        rows[249] = candle(249 * minute, low=50, high=52.5, close=51)
+        rows[489] = candle(489 * minute, low=50, high=52.5, close=51)
+        rows[490] = candle(490 * minute, low=50, high=52.5, close=51)
+        event = {'side': 'DOWN', 'close': 51, 'close_ts': cutoff}
+        origins = list(flow._poi_origins(maps, rows, cutoff))
+        self.assertEqual([o['ts'] for o in origins], [250 * minute, 490 * minute])
+        self.assertEqual([o['ts'] for o in origins if flow._qualifies(o, event)], [490 * minute])
+
     def test_monthly_order_block_only_touches_after_native_close(self):
         import datetime
         utc = datetime.timezone.utc

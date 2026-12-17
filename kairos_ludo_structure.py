@@ -14,7 +14,7 @@ DURATIONS={'M5':300000,'M15':900000,'M30':1800000,'H1':3600000,
            'H4':14400000,'D1':86400000,'W1':604800000}
 
 
-def structure_snapshot(candles, duration, cutoff, include_levels=False):
+def structure_snapshot(candles, duration, cutoff, include_levels=False, *, include_protected=False):
     """Run the supplied body-break structure on closed, contiguous native bars."""
     cs=[c for c in candles if c['t']+duration<=cutoff]
     if not cs:
@@ -49,6 +49,8 @@ def structure_snapshot(candles, duration, cutoff, include_levels=False):
                 'opposite_level':high,'opposite_origin_ts':cs[high_start]['t']})
             direction=1; high_start=n+high_idx; low_start=n
             high=cs[high_start]['h']; low=c['l']; low_known=high_known=closed
+            if include_protected:
+                events[-1].update(protected_level=high, protected_origin_ts=cs[high_start]['t'])
         elif high_broken:
             events.append({'kind':'BOS' if direction==2 else 'CHoCH','side':'UP',
                 'level':high,'origin_ts':cs[high_start]['t'],'level_known_ts':high_known,
@@ -56,6 +58,8 @@ def structure_snapshot(candles, duration, cutoff, include_levels=False):
                 'opposite_level':low,'opposite_origin_ts':cs[low_start]['t']})
             direction=2; high_start=n; low_start=n+low_idx
             high=c['h']; low=cs[low_start]['l']; low_known=high_known=closed
+            if include_protected:
+                events[-1].update(protected_level=low, protected_origin_ts=cs[low_start]['t'])
         else:
             if c['h']>high and direction in (0,2):
                 if not all(n-j>high_start for j in (1,2,3)):

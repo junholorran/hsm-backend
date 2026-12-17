@@ -1,0 +1,259 @@
+"""One causal setup with independent native M1, M5 and M15 updates."""
+import hashlib
+import json
+import os
+
+from kairos_alert_presentation import price, stamp
+from kairos_fast_flow_watch import (
+    BREAK_PERIODS, HIGH_LEVELS, LOW_LEVELS, MINUTE, RETRY_WINDOW, TOUCH_WINDOW,
+    break_fvg, live_rejections,
+)
+from kairos_fvg_force_shadow import _metrics
+from kairos_htf_fvg_alerts import HTF_FVG_TFS, formation_close
+from kairos_ludo_structure import structure_snapshot
+
+PRIORITY = {tf: len(HTF_FVG_TFS) - i for i, tf in enumerate(HTF_FVG_TFS)}
+
+
+def mode():
+    return os.environ.get('KAIROS_UNIFIED_FLOW', 'SHADOW').strip().upper()
+
+
+def _id(*parts):
+    return hashlib.sha256(json.dumps(parts, separators=(',', ':')).encode()).hexdigest()[:16]
+
+
+def _closed(rows, period, cutoff):
+    result = [row for row in rows if row['t'] + period <= cutoff]
+    if not result or result[-1]['t'] + period != cutoff // period * period:
+        return []
+    if any(b['t'] - a['t'] != period for a, b in zip(result, result[1:])):
+        return []
+    return result
+
+
+def _poi_origins(maps, minute, cutoff):
+    since = cutoff - TOUCH_WINDOW - RETRY_WINDOW
+    for tf in HTF_FVG_TFS:
+        frame = maps.get(tf) or {}
+        for collection in ('zones', 'order_blocks'):
+            for zone in frame.get(collection, []):
+                kind = zone.get('tipo', '')
+                ob = collection == 'order_blocks'
+                if ob:
+                    if kind not in ('OB_bullish', 'OB_bearish') or zone.get('state') != 'ATIVA':
+                        continue
+                    formed = zone.get('break_ts')
+                else:
+                    if kind not in ('FVG_bullish', 'FVG_bearish') or zone.get('state') not in ('ATIVA', 'TOCADA', 'PARCIAL'):
+                        continue
+                    if not (zone.get('ludo_fvg') or zone.get('lux_fvg')):
+                        continue
+                    formed = zone.get('created_ts')
+                ready = formation_close({'created_ts': formed}, tf)
+                if ready is None:
+                    continue
+                bottom, top = zone.get('bottom'), zone.get('top')
+                if bottom is None or top is None or bottom >= top:
+                    continue
+                previous_touch = False
+                for index, bar in enumerate(minute):
+                    touched = bar['t'] >= ready and bar['h'] >= bottom and bar['l'] <= top
+                    if index and touched and not previous_touch and bar['t'] + MINUTE >= since:
+                        touch = bar['t'] + MINUTE
+                        yield dict(id=_id('POI', tf, kind, formed, bottom, top, touch),
+                                   tf=tf, kind=kind, ts=touch, bottom=bottom, top=top)
+                        break
+                    previous_touch = touched
+
+
+def _sweep_origins(candles, minute, levels, cutoff):
+    structural = [level for level in levels if level.get('tf') in HTF_FVG_TFS
+                  and level.get('type') in HIGH_LEVELS | LOW_LEVELS]
+    # No POI is passed here, so the existing detector cannot admit hourly
+    # candle highs/lows or M15 levels through the POI exception.
+    for event in live_rejections({}, candles, minute, structural, cutoff):
+        level = event['liquidity']
+        tf, kind, value = level['tf'], level['tipo'], level['level']
+        if tf not in HTF_FVG_TFS or kind not in HIGH_LEVELS | LOW_LEVELS:
+            continue
+        yield dict(id=_id('SWEEP', tf, kind, value, level['sweep_ts']),
+                   tf=tf, kind=kind, ts=level['reclaim_ts'], price=value,
+                   side=event['direction'], sweep=level)
+
+
+def _accepted_origins(minute, levels, cutoff):
+    """Continuation needs a close through liquidity and a retest holding outside."""
+    since = cutoff - TOUCH_WINDOW - RETRY_WINDOW
+    for level in levels:
+        tf, kind = level.get('tf'), level.get('type')
+        known, value = level.get('confirmed_ts'), level.get('level')
+        if (tf not in HTF_FVG_TFS or kind not in HIGH_LEVELS | LOW_LEVELS
+                or known is None or value is None):
+            continue
+        up = kind in HIGH_LEVELS
+        captured = level.get('captured_ts')
+        capture_close = level.get('capture_confirm_ts')
+        if capture_close is not None and capture_close <= minute[0]['t']:
+            continue
+        if capture_close is None and captured is not None and captured < minute[0]['t']:
+            continue
+        if known < minute[0]['t'] and (minute[0]['o'] > value if up else minute[0]['o'] < value):
+            continue
+        crossed = None
+        for bar in minute:
+            if bar['t'] < known:
+                continue
+            if crossed is None:
+                beyond = bar['h'] > value if up else bar['l'] < value
+                if not beyond:
+                    continue
+                if not (bar['c'] > value if up else bar['c'] < value):
+                    break
+                crossed = bar['t'] + MINUTE
+                continue
+            if not (bar['c'] > value if up else bar['c'] < value):
+                break
+            if bar['l'] <= value if up else bar['h'] >= value:
+                confirmed = bar['t'] + MINUTE
+                if confirmed >= since and confirmed - crossed <= TOUCH_WINDOW:
+                    yield dict(id=_id('ACCEPTANCE', tf, kind, value, crossed),
+                               tf=tf, kind=kind, ts=confirmed, price=value,
+                               side='UP' if up else 'DOWN',
+                               sweep=dict(sweep_ts=crossed), accepted=True)
+                break
+
+def _qualifies(origin, event):
+    if not 0 < event['close_ts'] - origin['ts'] <= TOUCH_WINDOW:
+        return False
+    up = event['side'] == 'UP'
+    if 'sweep' in origin:
+        return origin['side'] == event['side'] and (
+            event['close'] > origin['price'] if up else event['close'] < origin['price'])
+    return event['close'] > origin['top'] if up else event['close'] < origin['bottom']
+
+
+def build_events(maps, candles, cutoff, liquidity_levels=()):
+    minute = _closed(candles.get('M1', []), MINUTE, cutoff)
+    if not minute:
+        return []
+    origins = [*_sweep_origins(candles, minute, liquidity_levels, cutoff),
+               *_accepted_origins(minute, liquidity_levels, cutoff),
+               *_poi_origins(maps, minute, cutoff)]
+    if not origins:
+        return []
+    timeline = []
+    for tf, duration in BREAK_PERIODS.items():
+        rows = _closed(candles.get(tf, []), duration, cutoff)
+        if rows:
+            timeline.extend((event['close_ts'], duration, tf, rows, event)
+                            for event in structure_snapshot(rows, duration, cutoff)['events']
+                            if event['close_ts'] >= cutoff - 2 * TOUCH_WINDOW - RETRY_WINDOW)
+    progress = {}
+    selected = {}
+    result = []
+    for closed, duration, tf, rows, event in sorted(timeline, key=lambda row: row[:2]):
+        side = event['side']
+        if _metrics(rows, event['index'], side, duration)['experimental_balanced'] is not True:
+            continue
+        eligible = [origin for origin in origins if _qualifies(origin, event)]
+        if not eligible:
+            continue
+        sweep_candidates = [origin for origin in eligible if 'sweep' in origin]
+        previous = selected.get(side)
+        if previous in eligible and ('sweep' in previous or not sweep_candidates):
+            origin = previous
+        else:
+            origin = max(sweep_candidates or eligible, key=lambda o: (o['ts'], PRIORITY[o['tf']]))
+        selected[side] = origin
+        sequence = _id(origin['id'], side)
+        state = progress.setdefault((sequence, tf), {'break': None, 'has_zone': False})
+        if state['has_zone']:
+            continue
+        base = dict(notice_kind='UNIFIED_FLOW', tf=tf, direction=side, origin=origin,
+                    sequence_id=sequence, break_level=event['level'], break_kind=event['kind'],
+                    break_ts=closed, entry_authorized=False)
+        if state['break'] is None:
+            state['break'] = closed
+            if closed >= cutoff - RETRY_WINDOW:
+                result.append(dict(base, key=f'UNIFIED|{sequence}|{tf}|SHIFT',
+                                   confirmation_close_ts=closed, tipo='UNIFIED_SHIFT'))
+        # Freeze the first qualifying zone even if it has already been consumed.
+        zone = break_fvg(rows, event, [], duration)
+        if zone and zone['fvg_displacement'] is True:
+            state['has_zone'] = True
+            if (zone['confirmation_close_ts'] >= cutoff - RETRY_WINDOW
+                    and break_fvg(rows, event, minute, duration)):
+                result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
+                                   tipo='UNIFIED_ZONE'))
+    return sorted(result, key=lambda event: event['confirmation_close_ts'])
+
+
+def format_notice(pair, event):
+    origin = event['origin']
+    side = 'COMPRA' if event['direction'] == 'UP' else 'VENDA'
+    stage = 'AGUARDAR RETESTE' if 'fvg_bottom' in event else 'QUEBRA COM DESLOCAMENTO'
+    if 'sweep' in origin:
+        level = origin['sweep']
+        reference = f'{origin["tf"]} {origin["kind"]} @ {price(origin["price"])}'
+        reaction = 'aceitação e reteste' if origin.get('accepted') else 'recuperação'
+        detail = f'Captura {stamp(level["sweep_ts"])} · {reaction} {stamp(origin["ts"])}'
+    else:
+        reference = f'{origin["tf"]} {origin["kind"]} {price(origin["bottom"])}–{price(origin["top"])}'
+        detail = f'Toque confirmado {stamp(origin["ts"])} Portugal'
+    lines = [f'🎯 KAIROS | {pair} · {side} {event["tf"]} · {stage}',
+             f'Sequência {event["sequence_id"][:8]} · origem {reference}', detail,
+             f'{event["break_kind"]} em {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal']
+    if 'fvg_bottom' in event:
+        entry = event['fvg_top'] if side == 'COMPRA' else event['fvg_bottom']
+        lines.extend([f'FVG {price(event["fvg_bottom"])}–{price(event["fvg_top"])} · limite {price(entry)}',
+                      f'Stop estrutural {price(event["protection"])} · execução manual'])
+    else:
+        lines.append('Aguardar FVG causal fechado · sem entrada')
+    return '\n'.join(lines)
+
+
+_shadow_events = {}
+
+
+def observe(pair, events, cutoff):
+    """Emit real scanner evidence without publishing a Telegram plan."""
+    pending = _shadow_events.setdefault(pair, {})
+    for key, closed in list(pending.items()):
+        if closed < cutoff - RETRY_WINDOW:
+            del pending[key]
+    for event in events:
+        if event['key'] in pending:
+            continue
+        pending[event['key']] = event['confirmation_close_ts']
+        origin = event['origin']
+        print('[KAIROS_UNIFIED_SHADOW] ' + json.dumps({
+            'pair': pair, 'sequence_id': event['sequence_id'], 'tf': event['tf'],
+            'side': event['direction'], 'type': event['tipo'],
+            'origin_tf': origin['tf'], 'origin_type': origin['kind'],
+            'origin_price': origin.get('price'), 'origin_bottom': origin.get('bottom'),
+            'origin_top': origin.get('top'), 'break_ts': event['break_ts'],
+            'break_level': event['break_level'], 'ready_ts': event['confirmation_close_ts'],
+        }, separators=(',', ':')), flush=True)
+
+
+def inventory_levels(swings):
+    """Reuse the scanner's nearby and outer native Ludo pivots."""
+    levels = {}
+    for tf, frame in swings.items():
+        if frame.get('status') != 'OK':
+            continue
+        for side in ('high', 'low'):
+            pivots = frame.get(side) or {}
+            for pivot in pivots.values():
+                if not pivot:
+                    continue
+                kind = 'LUDO_SWING_' + side.upper()
+                crossed = pivot.get('first_cross_closed_ts')
+                duration = formation_close({'created_ts': pivot['origin_ts']}, tf) - pivot['origin_ts']
+                key = (tf, kind, pivot['price'], pivot['origin_ts'])
+                levels[key] = dict(tf=tf, type=kind, level=pivot['price'],
+                                   confirmed_ts=pivot['confirmed_ts'],
+                                   capture_confirm_ts=crossed,
+                                   captured_ts=crossed - duration if crossed else None)
+    return list(levels.values())

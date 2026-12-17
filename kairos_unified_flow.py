@@ -70,7 +70,6 @@ def _poi_origins(maps, minute, cutoff):
                         touch = bar['t'] + MINUTE
                         yield dict(id=_id('POI', tf, kind, formed, bottom, top, touch),
                                    tf=tf, kind=kind, ts=touch, bottom=bottom, top=top)
-                        break
                     previous_touch = touched
 
 

@@ -69,7 +69,9 @@ def format_event_group(events,now_ts=None, *, daily=None):
         from kairos_alert_presentation import format_chain_events
         return format_chain_events(events,now_ts)
     lines=[f'{pair}'+(' · '+trade if trade else ''),f"🕐 {stamp(e['observed_ts'])} Portugal"]
-    if e.get('break_ts'):lines.append('🔖 Plano: '+plan_ref(e))
+    if e.get('break_ts'):
+        refs = list(dict.fromkeys(plan_ref(event) for event in events)) if stage == 'PLANO_EM_ATENCAO' else [plan_ref(e)]
+        lines.append(('🔖 Planos: ' if len(refs) > 1 else '🔖 Plano: ') + ' · '.join(refs))
     event_ts = e.get('break_ts') or (e.get('capture') or {}).get('native_capture_confirm_ts')
     if (daily and event_ts is not None and daily['close_ts'] <= event_ts
             and stage in ('M15_QUEBRA', 'CAPTURA', 'POI_HTF_TOCADO')):
@@ -116,7 +118,10 @@ def format_event_group(events,now_ts=None, *, daily=None):
     elif stage=='PLANO_EM_ATENCAO':
         parent,zone,_=_facts(e);z=parent or zone
         if z:lines.append(f"📦 Zona M15: {price(z.get('bottom'))}–{price(z.get('top'))}")
-        if e.get('break_ts') is not None:lines.append('🕐 Quebra original: '+stamp(e['break_ts'])+' Portugal')
+        breaks = sorted({event['break_ts'] for event in events if event.get('break_ts') is not None})
+        if breaks:
+            lines.append(('🕐 Quebras originais: ' if len(breaks) > 1 else '🕐 Quebra original: ')
+                         + ' · '.join(stamp(ts) for ts in breaks) + ' Portugal')
         reasons=[]
         for source in events:
             for reason in source.get('context_reasons') or []:

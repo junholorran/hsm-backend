@@ -698,9 +698,29 @@ def scan(pair, tf_map, cutoff, decision, engine, path=DEFAULT_PATH):
                     notice=radar_notice(pair,r,observed_now,CAUSAL_POLICY_VERSION)
                     if db.execute('SELECT 1 FROM chain_outbox WHERE key=?',(notice['key'],)).fetchone() is None:
                         events.append(notice)
+        from kairos_notice_context import is_h4_swing_capture
+        if updated and updated.get('asof_ts') == cutoff and state.get('asof_ts') != cutoff:
+            for candidate in decision.get('ludo_liquidity_origins', []):
+                known = candidate.get('native_capture_confirm_ts')
+                previous = state.get('asof_ts', cutoff - M15)
+                if candidate.get('liquidity_tf') != 'H4' or known is None or not previous < known <= cutoff:
+                    continue
+                cid = capture_id(pair, candidate)
+                admitted = cid in updated['captures']
+                print(f'[KAIROS_H4_SWING_CANDIDATE] pair={pair} '
+                      f'type={candidate["liquidity_type"]} level={candidate["nivel"]} '
+                      f'confirmed_ts={known} admitted={admitted} capture_id={cid}', flush=True)
         for event in events:
-            db.execute('INSERT OR IGNORE INTO chain_outbox (key,pair,payload) VALUES (?,?,?)',
-                       (event['key'], pair, json.dumps(event)))
+            inserted = db.execute(
+                'INSERT OR IGNORE INTO chain_outbox (key,pair,payload) VALUES (?,?,?)',
+                (event['key'], pair, json.dumps(event)),
+            )
+            if inserted.rowcount and is_h4_swing_capture(event):
+                capture = event['capture']
+                print(f'[KAIROS_H4_SWING_CAPTURE] pair={pair} '
+                      f'type={capture["liquidity_type"]} level={capture["nivel"]} '
+                      f'confirmed_ts={capture.get("native_capture_confirm_ts")} '
+                      f'capture_id={event["capture_id"]}', flush=True)
         if updated and (not state or events):
             print(f'[KAIROS_CAPTURE_CHAIN] {"baseline" if not state else "advanced"} '
                   f'pair={pair} cutoff={cutoff} captures={len(updated["captures"])} events={len(events)}', flush=True)

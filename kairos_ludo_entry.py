@@ -8,20 +8,21 @@ import json
 import os
 
 import kairos_capture_chains as chains
-from kairos_ludo_liquidity import captures as recent_ludo_captures, swing_inventory
+from kairos_ludo_liquidity import captures as recent_ludo_captures, period_inventory, swing_inventory
 
 
 _last_swing_inventory = {}
 
 
-def _log_swing_inventory(pair, tf_map, cutoff):
+def _log_swing_inventory(pair, tf_map, cutoff, engine):
     hour = cutoff // 3_600_000 * 3_600_000
     previous_hour, previous_cutoff, complete = _last_swing_inventory.get(pair, (None, None, False))
     if cutoff == previous_cutoff or (hour == previous_hour and complete):
         return
     swings = swing_inventory(tf_map, cutoff)
+    periods = period_inventory(tf_map, cutoff, engine._kairos_previous_period_liquidity(tf_map, cutoff))
     print('[KAIROS_SWING_MAP] ' + json.dumps({
-        'pair': pair, 'cutoff_ts': cutoff, 'swings': swings,
+        'pair': pair, 'cutoff_ts': cutoff, 'swings': swings, 'period_levels': periods,
     }, separators=(',', ':')), flush=True)
     complete = all(levels['status'] == 'OK' for levels in swings.values())
     _last_swing_inventory[pair] = hour, cutoff, complete
@@ -128,7 +129,7 @@ def snapshot(pair, tf_map, cutoff, engine):
     decision['period_entry_origins'] = period_capture_origins(engine,tf_map,cutoff) if hasattr(engine,'_kairos_previous_period_liquidity') else []
     decision['ludo_liquidity_origins'] = recent_ludo_captures(tf_map,cutoff)
     try:
-        _log_swing_inventory(pair, tf_map, cutoff)
+        _log_swing_inventory(pair, tf_map, cutoff, engine)
     except Exception as exc:
         print(f'[KAIROS_SWING_MAP] pair={pair} error={type(exc).__name__}', flush=True)
     try:

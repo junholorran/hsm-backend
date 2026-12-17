@@ -806,6 +806,10 @@ def message(event):
 
 def _entry_notice_allowed(event):
     stage = event.get('stage')
+    if stage in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):
+        from kairos_unified_flow import mode
+        if mode() == 'LIVE':
+            return False
     if stage in ('M15_QUEBRA', 'M5_ANTECIPADO', 'M5_ANTECIPADO_INVALIDADO'):
         return False
     if stage not in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):

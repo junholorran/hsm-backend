@@ -137,6 +137,9 @@ def build_touch_events(maps, m5_candle, touch_close_ts, liquidity_levels=None, m
 
 
 def format_fvg_touch_message(pair,event):
+    if event.get("notice_kind") == "UNIFIED_FLOW":
+        from kairos_unified_flow import format_notice
+        return format_notice(pair, event)
     if event.get("notice_kind") == "FAST_FLOW_FVG":
         from kairos_fast_flow_watch import format_watch
         return format_watch(pair, event)

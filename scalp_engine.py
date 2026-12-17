@@ -3458,7 +3458,9 @@ def _kairos_scan_latest_closed(pair, observed_ts, phase_state):
     """Forward snapshot: one decision evaluation, same native history and closed clock."""
     cutoff=int(observed_ts)//300000*300000
     from kairos_fast_flow_watch import enabled as fast_watch_enabled
-    fast_cutoff = int(observed_ts) // 60000 * 60000 if fast_watch_enabled() else cutoff
+    from kairos_unified_flow import mode as unified_mode
+    flow_mode = unified_mode()
+    fast_cutoff = int(observed_ts) // 60000 * 60000 if fast_watch_enabled() or flow_mode in ('LIVE', 'SHADOW') else cutoff
     symbol=pair.upper().replace('USD','USDT')
     specs={'MN':('M',3650),'W1':('W',901),'D1':('D',261),'H4':('240',121),
            'H1':('60',36),'M30':('30',19),'M15':('15',10),'M5':('5',5),'M1':('1',2)}
@@ -3538,15 +3540,30 @@ def _kairos_scan_latest_closed(pair, observed_ts, phase_state):
             result=ludo_snapshot(pair,tf_map,cutoff,sys.modules[__name__])
             result.update(base_audit)
             fast_liquidity = result.pop('_fast_flow_liquidity_levels', [])
-            if fast_watch_enabled():
-                try:
-                    from kairos_fast_flow_watch import build_events
-                    fast_map = dict(tf_map, M1=fast_minutes)
-                    maps = _kairos_build_mtf_map(tf_map)
-                    result['htf_fvg_structure_events'].extend(build_events(maps, fast_map, fast_cutoff, fast_liquidity))
-                    result['_fast_chart_candles'] = {tf: fast_map[tf][-280:] for tf in ('M1', 'M5')}
-                except Exception as fast_exc:
-                    print(f'[KAIROS_FAST_FLOW] pair={pair} error={type(fast_exc).__name__}',flush=True)
+            if fast_watch_enabled() or flow_mode in ('LIVE', 'SHADOW'):
+                if flow_mode == 'LIVE':
+                    result['htf_fvg_structure_events'] = []
+                    result['htf_fvg_touch_events'] = []
+                fast_map = dict(tf_map, M1=fast_minutes)
+                maps = _kairos_build_mtf_map(tf_map)
+                if flow_mode in ('LIVE', 'SHADOW'):
+                    try:
+                        from kairos_unified_flow import build_events, observe
+                        levels = [*fast_liquidity, *result.pop('_unified_ludo_levels', [])]
+                        events = build_events(maps, fast_map, fast_cutoff, levels)
+                        if flow_mode == 'LIVE':
+                            result['htf_fvg_structure_events'].extend(events)
+                        else:
+                            observe(pair, events, fast_cutoff)
+                    except Exception as exc:
+                        print(f'[KAIROS_UNIFIED_FLOW] pair={pair} error={type(exc).__name__}', flush=True)
+                if fast_watch_enabled() and flow_mode != 'LIVE':
+                    try:
+                        from kairos_fast_flow_watch import build_events as legacy_fast_events
+                        result['htf_fvg_structure_events'].extend(legacy_fast_events(maps, fast_map, fast_cutoff, fast_liquidity))
+                        result['_fast_chart_candles'] = {tf: fast_map[tf][-280:] for tf in ('M1', 'M5')}
+                    except Exception as fast_exc:
+                        print(f'[KAIROS_FAST_FLOW] pair={pair} error={type(fast_exc).__name__}',flush=True)
             return result
         except Exception as ludo_exc:
             print(f'[KAIROS_ENTRY_MODEL] provider error pair={pair}: {type(ludo_exc).__name__}',flush=True)

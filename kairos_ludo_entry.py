@@ -4,10 +4,31 @@ Legacy Lux entry/replay remains offline reference. Live snapshots never call
 its Major/Internal authorization or reuse its pending setup phase records.
 """
 import copy
+import json
 import os
 
 import kairos_capture_chains as chains
-from kairos_ludo_liquidity import captures as recent_ludo_captures
+from kairos_ludo_liquidity import captures as recent_ludo_captures, period_inventory, swing_inventory
+
+
+_last_swing_inventory = {}
+_latest_swing_levels = {}
+
+
+def _log_swing_inventory(pair, tf_map, cutoff, engine):
+    hour = cutoff // 3_600_000 * 3_600_000
+    previous_hour, previous_cutoff, complete = _last_swing_inventory.get(pair, (None, None, False))
+    if cutoff == previous_cutoff or (hour == previous_hour and complete):
+        return
+    swings = swing_inventory(tf_map, cutoff)
+    periods = period_inventory(tf_map, cutoff, engine._kairos_previous_period_liquidity(tf_map, cutoff))
+    print('[KAIROS_SWING_MAP] ' + json.dumps({
+        'pair': pair, 'cutoff_ts': cutoff, 'swings': swings, 'period_levels': periods,
+    }, separators=(',', ':')), flush=True)
+    from kairos_unified_flow import inventory_levels
+    _latest_swing_levels[pair] = inventory_levels(swings)
+    complete = all(levels['status'] == 'OK' for levels in swings.values())
+    _last_swing_inventory[pair] = hour, cutoff, complete
 
 
 def enabled():
@@ -111,6 +132,10 @@ def snapshot(pair, tf_map, cutoff, engine):
     decision['period_entry_origins'] = period_capture_origins(engine,tf_map,cutoff) if hasattr(engine,'_kairos_previous_period_liquidity') else []
     decision['ludo_liquidity_origins'] = recent_ludo_captures(tf_map,cutoff)
     try:
+        _log_swing_inventory(pair, tf_map, cutoff, engine)
+    except Exception as exc:
+        print(f'[KAIROS_SWING_MAP] pair={pair} error={type(exc).__name__}', flush=True)
+    try:
         radars = engine._kairos_capture_radar_events(decision, tf_map, cutoff)
     except Exception as exc:
         radars = []
@@ -152,6 +177,7 @@ def snapshot(pair, tf_map, cutoff, engine):
     report = dict(pair=pair, scan_mode='LATEST_CLOSED_SNAPSHOT', evaluations=1,
         htf_fvg_structure_events=watch_events,
         _fast_flow_liquidity_levels=liquidity_levels,
+        _unified_ludo_levels=_latest_swing_levels.get(pair, []),
         htf_fvg_touch_events=touch_events,
         entry_structure_model='LUDO', daily_brief=daily, cutoff_ts=cutoff,
         causal_policy_version=chains.CAUSAL_POLICY_VERSION,

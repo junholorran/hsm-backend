@@ -277,8 +277,48 @@ def format_entry_notice(events,now_ts=None):
     return _pages(lines,'🎯 KAIROS | PREPARAR ORDEM LIMITE' if new_plan else '🔍 KAIROS | REFINAMENTO DO MESMO PLANO')
 
 
+_H4_SWING_SIDES = {
+    'SWING_HIGH': ('Swing high', 'buy-side'),
+    'LUDO_SWING_HIGH': ('Swing high', 'buy-side'),
+    'SWING_LOW': ('Swing low', 'sell-side'),
+    'LUDO_SWING_LOW': ('Swing low', 'sell-side'),
+}
+
+
+def is_h4_swing_capture(event):
+    capture = event.get('capture') or {}
+    return (event.get('stage') == 'CAPTURA' and capture.get('liquidity_tf') == 'H4'
+            and capture.get('liquidity_type') in _H4_SWING_SIDES
+            and capture.get('nivel') is not None)
+
+
+def _h4_swing_capture_page(pair, event):
+    capture = event['capture']
+    swing, side = _H4_SWING_SIDES[capture['liquidity_type']]
+    return '\n'.join((
+        '💧 KAIROS | CAPTURA DE LIQUIDEZ H4',
+        f'{pair} · {swing} · {side} @ {price(capture["nivel"])}',
+        f'Confirmado: {stamp(capture.get("native_capture_confirm_ts"))} Portugal',
+        f'Origem: {event["capture_id"][:8]} · aguardar reação e quebra M15',
+        'CONTEXTO · SEM TRADE',
+    ))
+
+
 def format_pair_update(pair,groups,context,now_ts=None,*,with_cards=False):
     # Ready plans get their own short message, outside the context envelope.
+    captures = {}
+    remaining = []
+    for group in groups:
+        rest = []
+        for event in group['events']:
+            if is_h4_swing_capture(event):
+                captures.setdefault(event['capture_id'], event)
+            else:
+                rest.append(event)
+        if rest:
+            remaining.append(dict(group, events=rest))
+    pages = [_h4_swing_capture_page(pair, event) for event in captures.values()]
+    groups = remaining
     entries={};others=[]
     from kairos_notice_brief import plan_ref
     # A catch-up scan can contain an earlier context warning and a later
@@ -307,8 +347,8 @@ def format_pair_update(pair,groups,context,now_ts=None,*,with_cards=False):
         return format_event_group(events, now_ts, daily=daily)
 
     if not entries:
-        return [page for events in brief_groups(others or groups) for page in brief(events)]
-    pages=[]
+        pages.extend(page for events in brief_groups(others or groups) for page in brief(events))
+        return pages
     for events in entries.values():
         text_pages = format_entry_notice(events, now_ts)
         card = None

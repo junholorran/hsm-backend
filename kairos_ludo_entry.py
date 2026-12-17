@@ -11,20 +11,20 @@ import kairos_capture_chains as chains
 from kairos_ludo_liquidity import captures as recent_ludo_captures, swing_inventory
 
 
-_last_btc_swing_hour = None
+_last_swing_inventory = {}
 
 
-def _log_btc_swings(tf_map, cutoff):
-    global _last_btc_swing_hour
+def _log_swing_inventory(pair, tf_map, cutoff):
     hour = cutoff // 3_600_000 * 3_600_000
-    if hour == _last_btc_swing_hour:
+    previous_hour, previous_cutoff, complete = _last_swing_inventory.get(pair, (None, None, False))
+    if cutoff == previous_cutoff or (hour == previous_hour and complete):
         return
     swings = swing_inventory(tf_map, cutoff)
-    print('[KAIROS_BTC_SWING_MAP] ' + json.dumps({
-        'pair': 'BTCUSD', 'cutoff_ts': cutoff, 'swings': swings,
+    print('[KAIROS_SWING_MAP] ' + json.dumps({
+        'pair': pair, 'cutoff_ts': cutoff, 'swings': swings,
     }, separators=(',', ':')), flush=True)
-    if all(levels['status'] == 'OK' for levels in swings.values()):
-        _last_btc_swing_hour = hour
+    complete = all(levels['status'] == 'OK' for levels in swings.values())
+    _last_swing_inventory[pair] = hour, cutoff, complete
 
 
 def enabled():
@@ -127,11 +127,10 @@ def snapshot(pair, tf_map, cutoff, engine):
     from kairos_reaction_episode import period_capture_origins
     decision['period_entry_origins'] = period_capture_origins(engine,tf_map,cutoff) if hasattr(engine,'_kairos_previous_period_liquidity') else []
     decision['ludo_liquidity_origins'] = recent_ludo_captures(tf_map,cutoff)
-    if pair == 'BTCUSD':
-        try:
-            _log_btc_swings(tf_map, cutoff)
-        except Exception as exc:
-            print(f'[KAIROS_BTC_SWING_MAP] error={type(exc).__name__}', flush=True)
+    try:
+        _log_swing_inventory(pair, tf_map, cutoff)
+    except Exception as exc:
+        print(f'[KAIROS_SWING_MAP] pair={pair} error={type(exc).__name__}', flush=True)
     try:
         radars = engine._kairos_capture_radar_events(decision, tf_map, cutoff)
     except Exception as exc:

@@ -21,7 +21,8 @@ class UnifiedFlowTest(unittest.TestCase):
         candles['M1'][2] = candle(2 * minute, low=52.95, high=54, close=53.5)
         level = {'tf': 'H4', 'type': 'LUDO_SWING_LOW', 'confirmed_ts': 0, 'level': 53.02}
 
-        def snapshot(rows, duration, cutoff):
+        def snapshot(rows, duration, cutoff, *, include_protected=False):
+            self.assertTrue(include_protected)
             index = breakout_indices[duration]
             if len(rows) <= index:
                 return {'events': []}
@@ -29,6 +30,7 @@ class UnifiedFlowTest(unittest.TestCase):
                 'kind': 'CHoCH', 'side': 'UP', 'level': 54, 'close': 55,
                 'open_ts': index * duration, 'close_ts': (index + 1) * duration,
                 'index': index, 'opposite_level': 52.9,
+                'protected_level': 53.1, 'protected_origin_ts': (index - 1) * duration,
             }]}
 
         with patch.object(flow, 'structure_snapshot', side_effect=snapshot), patch.object(
@@ -44,6 +46,8 @@ class UnifiedFlowTest(unittest.TestCase):
                         if event['tf'] == tf and event['tipo'] == 'UNIFIED_ZONE')
             self.assertFalse(zone['entry_authorized'])
             self.assertEqual(zone['origin']['price'], 53.02)
+            self.assertEqual(zone['protection'], 53.1)
+            self.assertIsNotNone(zone['protection_origin_ts'])
             zones.append(zone)
         self.assertEqual(len({zone['sequence_id'] for zone in zones}), 1)
         self.assertEqual([zone['break_ts'] for zone in zones], [6 * minute, 15 * minute, 45 * minute])

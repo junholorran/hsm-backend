@@ -304,6 +304,58 @@ def _h4_swing_capture_page(pair, event):
     ))
 
 
+def _compact_brief_pages(groups, now_ts, daily):
+    from kairos_alert_presentation import _facts
+    from kairos_notice_brief import brief_groups, format_event_group
+
+    attention = {}
+    sections = []
+    for events in brief_groups(groups):
+        if all(e['stage'] == 'PLANO_EM_ATENCAO' and e.get('context_reasons') for e in events):
+            for event in events:
+                parent, zone, _ = _facts(event)
+                zone = parent or zone or {}
+                key = (event['pair'], event.get('direction'), event['observed_ts'] // 300000,
+                       zone.get('bottom'), zone.get('top'),
+                       json.dumps(event['context_reasons'], sort_keys=True))
+                if key[3] is None or key[4] is None:
+                    sections.append([event])
+                else:
+                    if key not in attention:
+                        attention[key] = []
+                        sections.append(attention[key])
+                    attention[key].append(event)
+        else:
+            sections.append(events)
+
+    contextual = {'CAPTURA', 'RADAR_CONTEXT', 'POI_HTF_TOCADO', 'RANGE_MODEL'}
+    def is_context(events):
+        return all(event['stage'] in contextual for event in events)
+
+    if sum(is_context(events) for events in sections) <= 1:
+        return [page for events in sections for page in format_event_group(events, now_ts, daily=daily)]
+
+    pages, context_lines = [], []
+    for events in sections:
+        formatted = format_event_group(events, now_ts, daily=daily)
+        if is_context(events):
+            context_lines.append(formatted)
+        else:
+            pages.extend(formatted)
+    if context_lines:
+        lines = []
+        for formatted in context_lines:
+            if lines:
+                lines.append('')
+            for page in formatted:
+                plain = html.unescape(page.replace('<b>', '').replace('</b>', ''))
+                lines.extend(line for line in plain.splitlines()
+                             if line != 'DEMO / MANUAL · execução não comprovada.'
+                             and not line.startswith('Parte '))
+        pages.extend(_pages(lines, f'👀 KAIROS | {groups[0]["events"][0]["pair"]} · CONTEXTO'))
+    return pages
+
+
 def format_pair_update(pair,groups,context,now_ts=None,*,with_cards=False):
     # Ready plans get their own short message, outside the context envelope.
     captures = {}
@@ -340,14 +392,9 @@ def format_pair_update(pair,groups,context,now_ts=None,*,with_cards=False):
             if _entry_key(e) not in terminal:
                 entries.setdefault(_entry_key(e),[]).append(e)
         if rest:others.append(dict(group,events=rest))
-    from kairos_notice_brief import format_event_group,brief_groups
     daily = context.get('daily_bias')
-
-    def brief(events):
-        return format_event_group(events, now_ts, daily=daily)
-
     if not entries:
-        pages.extend(page for events in brief_groups(others or groups) for page in brief(events))
+        pages.extend(_compact_brief_pages(others or groups, now_ts, daily))
         return pages
     for events in entries.values():
         text_pages = format_entry_notice(events, now_ts)
@@ -357,5 +404,5 @@ def format_pair_update(pair,groups,context,now_ts=None,*,with_cards=False):
             card = m15_page(events, context.get('m15_chart'), text_pages)
         pages.extend([card] if card else text_pages)
     if others:
-        pages.extend(page for events in brief_groups(others) for page in brief(events))
+        pages.extend(_compact_brief_pages(others, now_ts, daily))
     return pages

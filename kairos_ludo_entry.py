@@ -12,6 +12,7 @@ from kairos_ludo_liquidity import captures as recent_ludo_captures, period_inven
 
 
 _last_swing_inventory = {}
+_latest_swing_levels = {}
 
 
 def _log_swing_inventory(pair, tf_map, cutoff, engine):
@@ -24,6 +25,8 @@ def _log_swing_inventory(pair, tf_map, cutoff, engine):
     print('[KAIROS_SWING_MAP] ' + json.dumps({
         'pair': pair, 'cutoff_ts': cutoff, 'swings': swings, 'period_levels': periods,
     }, separators=(',', ':')), flush=True)
+    from kairos_unified_flow import inventory_levels
+    _latest_swing_levels[pair] = inventory_levels(swings)
     complete = all(levels['status'] == 'OK' for levels in swings.values())
     _last_swing_inventory[pair] = hour, cutoff, complete
 
@@ -174,6 +177,7 @@ def snapshot(pair, tf_map, cutoff, engine):
     report = dict(pair=pair, scan_mode='LATEST_CLOSED_SNAPSHOT', evaluations=1,
         htf_fvg_structure_events=watch_events,
         _fast_flow_liquidity_levels=liquidity_levels,
+        _unified_ludo_levels=_latest_swing_levels.get(pair, []),
         htf_fvg_touch_events=touch_events,
         entry_structure_model='LUDO', daily_brief=daily, cutoff_ts=cutoff,
         causal_policy_version=chains.CAUSAL_POLICY_VERSION,

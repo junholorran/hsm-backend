@@ -36,7 +36,7 @@ def _confirmed_pivot(native, idx, side):
 
 
 def swing_inventory(tf_map, cutoff):
-    """Report the latest confirmed native Ludo swing on each side."""
+    """Report nearby and deeper confirmed Ludo swings from native closed bars."""
     inventory = {}
     for tf in ('W1', 'D1', 'H4', 'H1'):
         duration = STRUCTURE_DURATIONS[tf]
@@ -46,20 +46,41 @@ def swing_inventory(tf_map, cutoff):
             continue
         snapshot = structure_snapshot(native, duration, cutoff, include_levels=True)
         positions = {c['t']: idx for idx, c in enumerate(native)}
-        swings = {'status': snapshot['status'], 'high': None, 'low': None}
+        candidates = {'high': {}, 'low': {}}
         for level in reversed(snapshot.get('levels', [])):
             side = level['side'].lower()
+            price = level['level']
             idx = positions[level['origin_ts']]
-            if swings[side] is not None or not _confirmed_pivot(native, idx, level['side']):
+            if price in candidates[side] or not _confirmed_pivot(native, idx, level['side']):
                 continue
-            swings[side] = {
-                'price': level['level'],
+            confirmed = max(level['known_ts'], native[idx + 1]['t'] + duration)
+            crossed = next((
+                candle for candle in native[idx + 1:]
+                if (candle['h'] > price if side == 'high' else candle['l'] < price)
+            ), None)
+            reclaimed = next((
+                candle for candle in native[positions[crossed['t']]:]
+                if (candle['c'] < price if side == 'high' else candle['c'] > price)
+            ), None) if crossed else None
+            candidates[side][price] = {
+                'price': price,
                 'origin_ts': level['origin_ts'],
-                'confirmed_ts': max(level['known_ts'], native[idx + 1]['t'] + duration),
-                'active_in_structure': level['active_until_ts'] is None,
+                'confirmed_ts': confirmed,
+                'first_cross_closed_ts': crossed['t'] + duration if crossed else None,
+                'reclaimed_close_ts': reclaimed['t'] + duration if reclaimed else None,
             }
-            if swings['high'] is not None and swings['low'] is not None:
-                break
+        swings = {'status': snapshot['status']}
+        for side, levels in candidates.items():
+            ordered = list(levels.values())
+            open_levels = [level for level in ordered if level['first_cross_closed_ts'] is None]
+            crossed = [level for level in ordered if level['first_cross_closed_ts'] is not None]
+            rank = sorted(open_levels, key=lambda level: level['price'], reverse=side == 'low')
+            swings[side] = {
+                'latest_confirmed': max(ordered, key=lambda level: level['confirmed_ts'], default=None),
+                'nearest_unbroken': rank[0] if rank else None,
+                'outermost_unbroken': rank[-1] if len(rank) > 1 else None,
+                'last_crossed': max(crossed, key=lambda level: level['first_cross_closed_ts'], default=None),
+            }
         inventory[tf] = swings
     return inventory
 

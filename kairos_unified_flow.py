@@ -13,7 +13,6 @@ from kairos_htf_fvg_alerts import HTF_FVG_TFS, formation_close
 from kairos_ludo_structure import structure_snapshot
 
 MAX_SEND_AGE_MS = 90_000
-MIN_CONTINUATION_BUY_REWARD_R = 2
 
 
 def delivery_age_ms(event, now_ms):
@@ -146,26 +145,6 @@ def _qualifies(origin, event):
     return event['close'] > origin['top'] if up else event['close'] < origin['bottom']
 
 
-def _continuation_buy_has_room(origin, zone, minute):
-    if not origin.get('accepted') or origin['side'] != 'UP':
-        return True
-    entry = zone['fvg_top']
-    risk = entry - zone['protection']
-    if risk <= 0:
-        return False
-
-    # Measure room to the high of the accepted move using only candles
-    # already closed when the FVG became actionable.
-    acceptance_start = origin['sweep']['sweep_ts'] - MINUTE
-    confirmation = zone['confirmation_close_ts']
-    impulse_high = max(
-        (bar['h'] for bar in minute
-         if acceptance_start <= bar['t'] and bar['t'] + MINUTE <= confirmation),
-        default=entry,
-    )
-    return impulse_high >= entry + MIN_CONTINUATION_BUY_REWARD_R * risk
-
-
 def build_events(maps, candles, cutoff, liquidity_levels=()):
     minute = _closed(candles.get('M1', []), MINUTE, cutoff)
     if not minute:
@@ -216,8 +195,7 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
         protected_origin = event.get('protected_origin_ts', event.get('opposite_origin_ts'))
         causal_break = dict(event, opposite_level=protected)
         zone = break_fvg(rows, causal_break, [], duration)
-        if (zone and zone['fvg_displacement'] is True
-                and _continuation_buy_has_room(origin, zone, minute)):
+        if zone and zone['fvg_displacement'] is True:
             state['has_zone'] = True
             if (zone['confirmation_close_ts'] >= cutoff - RETRY_WINDOW
                     and break_fvg(rows, causal_break, minute, duration)):

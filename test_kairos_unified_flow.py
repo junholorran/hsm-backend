@@ -87,6 +87,19 @@ class UnifiedFlowTest(unittest.TestCase):
         self.assertNotEqual(stale['id'], latest['id'])
         self.assertTrue(flow._qualifies(latest, {'close_ts': 7 * minute, 'side': 'UP', 'close': 54}))
 
+    def test_continuation_buy_requires_room_to_the_confirmed_impulse_high(self):
+        minute = flow.MINUTE
+        origin = {'accepted': True, 'side': 'UP', 'sweep': {'sweep_ts': minute}}
+        zone = {'fvg_top': 1492.51, 'protection': 1434.90, 'confirmation_close_ts': 3 * minute}
+        rows = [candle(0, high=1495), candle(minute, high=1508.07),
+                candle(2 * minute, high=1506.51), candle(3 * minute, high=1620)]
+
+        self.assertFalse(flow._continuation_buy_has_room(origin, zone, rows))
+        tight_stop = dict(zone, protection=1485)
+        self.assertTrue(flow._continuation_buy_has_room(origin, tight_stop, rows))
+        self.assertTrue(flow._continuation_buy_has_room(dict(origin, accepted=False), zone, rows))
+        self.assertTrue(flow._continuation_buy_has_room(dict(origin, side='DOWN'), zone, rows))
+
     def test_delivery_age_uses_native_confirmation_not_original_capture(self):
         notice = {'confirmation_close_ts': 100000, 'break_ts': 0}
         self.assertLessEqual(flow.delivery_age_ms(notice, 130000), flow.MAX_SEND_AGE_MS)

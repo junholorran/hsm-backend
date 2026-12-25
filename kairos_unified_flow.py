@@ -39,7 +39,26 @@ def _closed(rows, period, cutoff):
     return result
 
 
-def _poi_origins(maps, minute, cutoff):
+def _fvg_formation(rows, tf, created, kind, bottom, top):
+    if created is None or len(rows) < 3:
+        return None
+    for index in range(len(rows) - 1, 1, -1):
+        if rows[index]['t'] == created:
+            first, middle, third = rows[index - 2:index + 1]
+            break
+    else:
+        return None
+    if (formation_close({'created_ts': first['t']}, tf) != middle['t']
+            or formation_close({'created_ts': middle['t']}, tf) != third['t']):
+        return None
+    bounds = (first['h'], third['l']) if kind == 'FVG_bullish' else (third['h'], first['l'])
+    if bounds == (bottom, top):
+        return first['t'], middle['t'], third['t']
+    return None
+
+
+def _poi_origins(maps, minute, cutoff, candles=None):
+    native = candles or {}
     since = cutoff - TOUCH_WINDOW - RETRY_WINDOW
     for tf in HTF_FVG_TFS:
         frame = maps.get(tf) or {}
@@ -63,13 +82,25 @@ def _poi_origins(maps, minute, cutoff):
                 bottom, top = zone.get('bottom'), zone.get('top')
                 if bottom is None or top is None or bottom >= top:
                     continue
+                evidence = {}
+                if not ob:
+                    formation = _fvg_formation(native.get(tf, []), tf, formed, kind, bottom, top)
+                    if formation is None:
+                        continue
+                    evidence = dict(formation_ts=formation, formation_close_ts=ready)
                 previous_touch = False
                 for index, bar in enumerate(minute):
+                    if not ob and bar['t'] >= ready:
+                        bull = kind == 'FVG_bullish'
+                        crossed = bar['l'] < bottom if bull else bar['h'] > top
+                        reached = bar['l'] <= bottom if bull else bar['h'] >= top
+                        if crossed or (zone.get('ludo_fvg') and reached):
+                            break
                     touched = bar['t'] >= ready and bar['h'] >= bottom and bar['l'] <= top
                     if index and touched and not previous_touch and bar['t'] + MINUTE >= since:
                         touch = bar['t'] + MINUTE
                         yield dict(id=_id('POI', tf, kind, formed, bottom, top, touch),
-                                   tf=tf, kind=kind, ts=touch, bottom=bottom, top=top)
+                                   tf=tf, kind=kind, ts=touch, bottom=bottom, top=top, **evidence)
                     previous_touch = touched
 
 
@@ -151,7 +182,7 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
         return []
     origins = [*_sweep_origins(candles, minute, liquidity_levels, cutoff),
                *_accepted_origins(minute, liquidity_levels, cutoff),
-               *_poi_origins(maps, minute, cutoff)]
+               *_poi_origins(maps, minute, cutoff, candles)]
     if not origins:
         return []
     timeline = []
@@ -220,6 +251,9 @@ def format_notice(pair, event):
     lines = [f'🎯 KAIROS | {pair} · {side} {event["tf"]} · {stage}',
              f'Sequência {event["sequence_id"][:8]} · origem {reference}', detail,
              f'{event["break_kind"]} em {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal']
+    if 'formation_close_ts' in origin:
+        candles = ' · '.join(stamp(ts) for ts in origin['formation_ts'])
+        lines.insert(2, f'Velas da origem (abertura, Portugal) {candles}')
     if 'fvg_bottom' in event:
         entry = event['fvg_top'] if side == 'COMPRA' else event['fvg_bottom']
         stop = event['protection']
@@ -278,3 +312,4 @@ def inventory_levels(swings):
                                    capture_confirm_ts=crossed,
                                    captured_ts=crossed - duration if crossed else None)
     return list(levels.values())
+

@@ -97,7 +97,7 @@ class UnifiedFlowTest(unittest.TestCase):
         cutoff = 500 * minute
         maps = {'H1': {'zones': [{
             'tipo': 'FVG_bearish', 'state': 'ATIVA', 'ludo_fvg': True,
-            'created_ts': 0, 'bottom': 52, 'top': 53,
+            'created_ts': 120 * minute, 'bottom': 52, 'top': 53,
         }]}}
         rows = [candle(i * minute, low=50, high=51, close=50.5)
                 for i in range(500)]
@@ -105,7 +105,17 @@ class UnifiedFlowTest(unittest.TestCase):
         rows[489] = candle(489 * minute, low=50, high=52.5, close=51)
         rows[490] = candle(490 * minute, low=50, high=52.5, close=51)
         event = {'side': 'DOWN', 'close': 51, 'close_ts': cutoff}
-        origins = list(flow._poi_origins(maps, rows, cutoff))
+        hourly = {'H1': [candle(0, low=53), candle(60 * minute),
+                         candle(120 * minute, low=50, high=52, close=51)]}
+        origins = list(flow._poi_origins(maps, rows, cutoff, hourly))
+        self.assertEqual(origins[0]['formation_ts'], (0, 60 * minute, 120 * minute))
+        self.assertEqual(list(flow._poi_origins(maps, rows, cutoff, {})), [])
+        self.assertEqual(list(flow._poi_origins(maps, rows, cutoff, {'H1': hourly['H1'][::2]})), [])
+        consumed = list(rows)
+        consumed[300] = candle(300 * minute, low=50, high=53, close=51)
+        self.assertEqual(list(flow._poi_origins(maps, consumed, cutoff, hourly)), origins[:1])
+        hourly['H1'][-1] = dict(hourly['H1'][-1], h=53.1)
+        self.assertEqual(list(flow._poi_origins(maps, rows, cutoff, hourly)), [])
         self.assertEqual([o['ts'] for o in origins], [250 * minute, 490 * minute])
         self.assertEqual([o['ts'] for o in origins if flow._qualifies(o, event)], [490 * minute])
 
@@ -127,3 +137,4 @@ class UnifiedFlowTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

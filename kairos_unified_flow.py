@@ -89,19 +89,23 @@ def _poi_origins(maps, minute, cutoff, candles=None):
                         continue
                     evidence = dict(formation_ts=formation, formation_close_ts=ready)
                 previous_touch = False
+                touches = []
                 for index, bar in enumerate(minute):
                     if not ob and bar['t'] >= ready:
                         bull = kind == 'FVG_bullish'
                         crossed = bar['l'] < bottom if bull else bar['h'] > top
                         reached = bar['l'] <= bottom if bull else bar['h'] >= top
                         if crossed or (zone.get('ludo_fvg') and reached):
+                            for origin in touches:
+                                origin['expires_ts'] = bar['t'] + MINUTE
                             break
                     touched = bar['t'] >= ready and bar['h'] >= bottom and bar['l'] <= top
                     if index and touched and not previous_touch and bar['t'] + MINUTE >= since:
                         touch = bar['t'] + MINUTE
-                        yield dict(id=_id('POI', tf, kind, formed, bottom, top, touch),
-                                   tf=tf, kind=kind, ts=touch, bottom=bottom, top=top, **evidence)
+                        touches.append(dict(id=_id('POI', tf, kind, formed, bottom, top, touch),
+                                            tf=tf, kind=kind, ts=touch, bottom=bottom, top=top, **evidence))
                     previous_touch = touched
+                yield from touches
 
 
 def _sweep_origins(candles, minute, levels, cutoff):

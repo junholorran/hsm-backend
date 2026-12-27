@@ -12,6 +12,7 @@ import os
 import sqlite3
 import threading
 import time
+import traceback
 from contextlib import closing
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -636,6 +637,11 @@ def _db(path):
     return db
 
 
+def _delivery_db(path):
+    with _LOCK:
+        return _db(path)
+
+
 def scan(pair, tf_map, cutoff, decision, engine, path=DEFAULT_PATH):
     if not enabled() or pair not in PAIRS:
         return None
@@ -826,51 +832,52 @@ def deliver(pair, sender, path=DEFAULT_PATH, *, photo_sender=None, emit_legacy_p
     from kairos_notice_context import update_groups,format_pair_update
     # Freeze pages before sending. Original events remain the audit record.
     # Receipts are per page; source events are acknowledged only at completion.
-    with closing(_db(path)) as db:
-        db.execute('CREATE TABLE IF NOT EXISTS chain_delivery_batches '
-                   '(key TEXT PRIMARY KEY,pair TEXT,pages TEXT,seqs TEXT,acknowledged INTEGER DEFAULT 0,complete INTEGER DEFAULT 0,observed_ts INTEGER,policy_version INTEGER)')
-        db.execute('BEGIN IMMEDIATE')
-        # A frozen page can mix origins. Stop its remaining pages if any source
-        # is forbidden; keep receipts and audit, never replay delivered pages.
-        for key, source in db.execute('SELECT key,seqs FROM chain_delivery_batches WHERE pair=? AND complete=0', (pair,)).fetchall():
-            seqs=json.loads(source)
-            sources=[db.execute('SELECT payload FROM chain_outbox WHERE seq=?',(seq,)).fetchone() for seq in seqs]
-            if any(row and not _entry_notice_allowed(
-                json.loads(row[0]), emit_legacy_plans=emit_legacy_plans) for row in sources):
-                db.executemany('UPDATE chain_outbox SET ack=2 WHERE seq=? AND ack=0',[(seq,) for seq in seqs])
-                db.execute('UPDATE chain_delivery_batches SET complete=1 WHERE key=?',(key,))
-                print(f'[KAIROS_CAPTURE_CHAIN] suppressed_entry_policy pair={pair} batch={key[:8]}',flush=True)
-        existing=db.execute('SELECT seqs FROM chain_delivery_batches WHERE pair=? AND complete=0',(pair,)).fetchall()
-        assigned={seq for row in existing for seq in json.loads(row[0])}
-        pending=[]
-        for seq,payload in db.execute('SELECT seq,payload FROM chain_outbox WHERE pair=? AND ack=0 ORDER BY seq',(pair,)).fetchall():
-            event=json.loads(payload)
-            if event.get('causal_policy_version') != CAUSAL_POLICY_VERSION or not _entry_notice_allowed(
-                    event, emit_legacy_plans=emit_legacy_plans):
-                db.execute('UPDATE chain_outbox SET ack=2 WHERE seq=?',(seq,))
-                print(f'[KAIROS_CAPTURE_CHAIN] suppressed_unqualified pair={pair} seq={seq}',flush=True)
-            elif seq not in assigned:
-                if event.get('stage') in ('RADAR_CONTEXT', 'POI_HTF_TOCADO'):
-                    # The observation is already in the context snapshot and outbox.
-                    db.execute('UPDATE chain_outbox SET ack=2 WHERE seq=?', (seq,))
-                    print(f'[KAIROS_CAPTURE_CHAIN] context_only pair={pair} seq={seq}', flush=True)
-                else:
-                    pending.append((seq,event))
-        context_row=db.execute('SELECT payload FROM chain_notice_context WHERE pair=?',(pair,)).fetchone()
-        context=json.loads(context_row[0]) if context_row else {}
-        for group in update_groups(bundle_events(pending)):
-            key=hashlib.sha256(json.dumps([pair,group['seqs']],separators=(',',':')).encode()).hexdigest()
-            db.execute('INSERT OR IGNORE INTO chain_delivery_batches(key,pair,pages,seqs,observed_ts,policy_version) VALUES(?,?,?,?,?,?)',
-                       (key,pair,json.dumps(format_pair_update(pair,group['groups'],context,with_cards=photo_sender is not None),ensure_ascii=False),
-                        json.dumps(group['seqs']),max(e['observed_ts'] for g in group['groups'] for e in g['events']),CAUSAL_POLICY_VERSION))
-        db.commit()
-        batches=db.execute('SELECT key,pages,seqs,acknowledged,observed_ts,policy_version FROM chain_delivery_batches WHERE pair=? AND complete=0 ORDER BY rowid',(pair,)).fetchall()
+    with closing(_delivery_db(path)) as db:
+        with _LOCK:
+            db.execute('CREATE TABLE IF NOT EXISTS chain_delivery_batches '
+                       '(key TEXT PRIMARY KEY,pair TEXT,pages TEXT,seqs TEXT,acknowledged INTEGER DEFAULT 0,complete INTEGER DEFAULT 0,observed_ts INTEGER,policy_version INTEGER)')
+            db.execute('BEGIN IMMEDIATE')
+            # A frozen page can mix origins. Stop its remaining pages if any source
+            # is forbidden; keep receipts and audit, never replay delivered pages.
+            for key, source in db.execute('SELECT key,seqs FROM chain_delivery_batches WHERE pair=? AND complete=0', (pair,)).fetchall():
+                seqs=json.loads(source)
+                sources=[db.execute('SELECT payload FROM chain_outbox WHERE seq=?',(seq,)).fetchone() for seq in seqs]
+                if any(row and not _entry_notice_allowed(
+                    json.loads(row[0]), emit_legacy_plans=emit_legacy_plans) for row in sources):
+                    db.executemany('UPDATE chain_outbox SET ack=2 WHERE seq=? AND ack=0',[(seq,) for seq in seqs])
+                    db.execute('UPDATE chain_delivery_batches SET complete=1 WHERE key=?',(key,))
+                    print(f'[KAIROS_CAPTURE_CHAIN] suppressed_entry_policy pair={pair} batch={key[:8]}',flush=True)
+            existing=db.execute('SELECT seqs FROM chain_delivery_batches WHERE pair=? AND complete=0',(pair,)).fetchall()
+            assigned={seq for row in existing for seq in json.loads(row[0])}
+            pending=[]
+            for seq,payload in db.execute('SELECT seq,payload FROM chain_outbox WHERE pair=? AND ack=0 ORDER BY seq',(pair,)).fetchall():
+                event=json.loads(payload)
+                if event.get('causal_policy_version') != CAUSAL_POLICY_VERSION or not _entry_notice_allowed(
+                        event, emit_legacy_plans=emit_legacy_plans):
+                    db.execute('UPDATE chain_outbox SET ack=2 WHERE seq=?',(seq,))
+                    print(f'[KAIROS_CAPTURE_CHAIN] suppressed_unqualified pair={pair} seq={seq}',flush=True)
+                elif seq not in assigned:
+                    if event.get('stage') in ('RADAR_CONTEXT', 'POI_HTF_TOCADO'):
+                        # The observation is already in the context snapshot and outbox.
+                        db.execute('UPDATE chain_outbox SET ack=2 WHERE seq=?', (seq,))
+                        print(f'[KAIROS_CAPTURE_CHAIN] context_only pair={pair} seq={seq}', flush=True)
+                    else:
+                        pending.append((seq,event))
+            context_row=db.execute('SELECT payload FROM chain_notice_context WHERE pair=?',(pair,)).fetchone()
+            context=json.loads(context_row[0]) if context_row else {}
+            for group in update_groups(bundle_events(pending)):
+                key=hashlib.sha256(json.dumps([pair,group['seqs']],separators=(',',':')).encode()).hexdigest()
+                db.execute('INSERT OR IGNORE INTO chain_delivery_batches(key,pair,pages,seqs,observed_ts,policy_version) VALUES(?,?,?,?,?,?)',
+                           (key,pair,json.dumps(format_pair_update(pair,group['groups'],context,with_cards=photo_sender is not None),ensure_ascii=False),
+                            json.dumps(group['seqs']),max(e['observed_ts'] for g in group['groups'] for e in g['events']),CAUSAL_POLICY_VERSION))
+            db.commit()
+            batches=db.execute('SELECT key,pages,seqs,acknowledged,observed_ts,policy_version FROM chain_delivery_batches WHERE pair=? AND complete=0 ORDER BY rowid',(pair,)).fetchall()
         for key,payload,source,acknowledged,observed,policy in batches:
             pages=json.loads(payload);seqs=json.loads(source)
             if policy!=CAUSAL_POLICY_VERSION:
-                db.executemany('UPDATE chain_outbox SET ack=2 WHERE seq=?',[(seq,) for seq in seqs])
-                db.execute('UPDATE chain_delivery_batches SET complete=1 WHERE key=?',(key,))
-                db.commit()
+                with _LOCK, db:
+                    db.executemany('UPDATE chain_outbox SET ack=2 WHERE seq=?',[(seq,) for seq in seqs])
+                    db.execute('UPDATE chain_delivery_batches SET complete=1 WHERE key=?',(key,))
                 print(f'[KAIROS_CAPTURE_CHAIN] suppressed_unqualified pair={pair} batch={key[:8]}',flush=True)
                 continue
             while acknowledged < len(pages):
@@ -889,9 +896,9 @@ def deliver(pair, sender, path=DEFAULT_PATH, *, photo_sender=None, emit_legacy_p
                             return False
                     else:
                         pages[acknowledged:acknowledged+1] = page['fallback']
-                        db.execute('UPDATE chain_delivery_batches SET pages=? WHERE key=?',
-                                   (json.dumps(pages, ensure_ascii=False), key))
-                        db.commit()
+                        with _LOCK, db:
+                            db.execute('UPDATE chain_delivery_batches SET pages=? WHERE key=?',
+                                       (json.dumps(pages, ensure_ascii=False), key))
                         continue
                 else:
                     if late and 'Aviso histórico' not in page:
@@ -899,11 +906,11 @@ def deliver(pair, sender, path=DEFAULT_PATH, *, photo_sender=None, emit_legacy_p
                     if sender(page) is not True:
                         return False
                 acknowledged+=1
-                db.execute('UPDATE chain_delivery_batches SET acknowledged=? WHERE key=?',(acknowledged,key))
-                if acknowledged==len(pages):
-                    db.executemany('UPDATE chain_outbox SET ack=1 WHERE seq=?',[(seq,) for seq in seqs])
-                    db.execute('UPDATE chain_delivery_batches SET complete=1 WHERE key=?',(key,))
-                db.commit()
+                with _LOCK, db:
+                    db.execute('UPDATE chain_delivery_batches SET acknowledged=? WHERE key=?',(acknowledged,key))
+                    if acknowledged==len(pages):
+                        db.executemany('UPDATE chain_outbox SET ack=1 WHERE seq=?',[(seq,) for seq in seqs])
+                        db.execute('UPDATE chain_delivery_batches SET complete=1 WHERE key=?',(key,))
                 print(f'[KAIROS_CAPTURE_CHAIN] delivered pair={pair} batch={key[:8]} page={acknowledged}/{len(pages)} events={len(seqs)}',flush=True)
     return True
 
@@ -922,7 +929,11 @@ def _drain(sender, path, photo_sender):
             deliver(pair, sender, path, photo_sender=photo_sender,
                     emit_legacy_plans=mode() != 'LIVE')
         except Exception as exc:
-            print(f'[KAIROS_CAPTURE_CHAIN] delivery error pair={pair}: {type(exc).__name__}', flush=True)
+            frame = traceback.extract_tb(exc.__traceback__)[-1]
+            error_code = getattr(exc, 'sqlite_errorname', 'unknown')
+            print(f'[KAIROS_CAPTURE_CHAIN] delivery error pair={pair} '
+                  f'type={type(exc).__name__} sqlite={error_code} '
+                  f'location={os.path.basename(frame.filename)}:{frame.lineno}:{frame.name}', flush=True)
 
 
 def submit(pair, sender, path=DEFAULT_PATH, *, photo_sender=None):

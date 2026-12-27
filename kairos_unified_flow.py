@@ -188,11 +188,11 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                             if event['close_ts'] >= cutoff - 2 * TOUCH_WINDOW - RETRY_WINDOW)
     progress = {}
     selected = {}
+    first_observed = set()
     result = []
     for closed, duration, tf, rows, event in sorted(timeline, key=lambda row: row[:2]):
         side = event['side']
-        if _metrics(rows, event['index'], side, duration)['experimental_balanced'] is not True:
-            continue
+        balanced = _metrics(rows, event['index'], side, duration)['experimental_balanced'] is True
         eligible = [origin for origin in origins if _qualifies(origin, event)]
         if not eligible:
             continue
@@ -202,14 +202,22 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
             origin = previous
         else:
             origin = max(sweep_candidates or eligible, key=lambda o: (o['ts'], PRIORITY[o['tf']]))
-        selected[side] = origin
         sequence = _id(origin['id'], side)
-        state = progress.setdefault((sequence, tf), {'break': None, 'has_zone': False})
-        if state['has_zone']:
-            continue
         base = dict(notice_kind='UNIFIED_FLOW', tf=tf, direction=side, origin=origin,
                     sequence_id=sequence, break_level=event['level'], break_kind=event['kind'],
                     break_ts=closed, entry_authorized=False)
+        scope = (sequence, tf)
+        is_first = scope not in first_observed
+        first_observed.add(scope)
+        if not balanced:
+            if is_first and closed >= cutoff - RETRY_WINDOW:
+                result.append(dict(base, key=f'UNIFIED|{sequence}|{tf}|FIRST_OBSERVED',
+                                   confirmation_close_ts=closed, tipo='UNIFIED_STRUCTURE_OBSERVED'))
+            continue
+        selected[side] = origin
+        state = progress.setdefault(scope, {'break': None, 'has_zone': False})
+        if state['has_zone']:
+            continue
         if state['break'] is None:
             state['break'] = closed
             if closed >= cutoff - RETRY_WINDOW:
@@ -234,6 +242,9 @@ def format_notice(pair, event):
     origin = event['origin']
     side = 'COMPRA' if event['direction'] == 'UP' else 'VENDA'
     stage = 'AGUARDAR RETESTE' if 'fvg_bottom' in event else 'QUEBRA COM DESLOCAMENTO'
+    observed = event.get('tipo') == 'UNIFIED_STRUCTURE_OBSERVED'
+    if observed:
+        stage = 'PRIMEIRA QUEBRA · EM OBSERVAÇÃO'
     if 'sweep' in origin:
         level = origin['sweep']
         reference = f'{origin["tf"]} {origin["kind"]} @ {price(origin["price"])}'
@@ -242,7 +253,8 @@ def format_notice(pair, event):
     else:
         reference = f'{origin["tf"]} {origin["kind"]} {price(origin["bottom"])}–{price(origin["top"])}'
         detail = f'Toque confirmado {stamp(origin["ts"])} Portugal'
-    lines = [f'🎯 KAIROS | {pair} · {side} {event["tf"]} · {stage}',
+    icon = '👀' if observed else '🎯'
+    lines = [f'{icon} KAIROS | {pair} · {side} {event["tf"]} · {stage}',
              f'Sequência {event["sequence_id"][:8]} · origem {reference}', detail,
              f'{event["break_kind"]} em {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal']
     if 'formation_close_ts' in origin:
@@ -257,6 +269,8 @@ def format_notice(pair, event):
         if event.get('protection_origin_ts') is not None:
             lines.append(f'Pivô do stop: {stamp(event["protection_origin_ts"])} Portugal')
         lines.append('Execução manual')
+    elif observed:
+        lines.append('Fecho confirmou a estrutura · deslocamento abaixo do filtro ou por validar · sem entrada')
     else:
         lines.append('Aguardar FVG causal fechado · sem entrada')
     return '\n'.join(lines)

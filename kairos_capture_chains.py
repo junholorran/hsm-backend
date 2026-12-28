@@ -293,7 +293,19 @@ def _first_plan_intention(plan, capture, tf_map, snapshots):
     return min(candidates, key=lambda row: row[:2])[2] if candidates else None
 
 
-def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
+def _macro_entry_context(side, context):
+    expected = {'UP': 'alta', 'DOWN': 'baixa'}[side]
+    readings = tuple(context.get(tf) for tf in ('W1', 'D1'))
+    directional = tuple(reading for reading in readings if reading in ('alta', 'baixa'))
+    if not directional:
+        return 'W1_D1_UNVERIFIED'
+    if any(reading != expected for reading in directional):
+        return 'W1_D1_CONFLICT'
+    return 'W1_D1_ALIGNED'
+
+
+def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None,
+            macro_entry_context=None):
     """Pure causal transition, returning copied state and immutable alert facts.
 
     First activation establishes a baseline. New captures are admitted using
@@ -577,6 +589,15 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
         if not plan or plan.get('invalidated') or plan.get('m5_zone'):
             continue
         if plan.get('primary_policy') and not plan.get('m15_zone'):
+            if macro_entry_context is not None:
+                reason = _macro_entry_context(plan['break']['side'], macro_entry_context)
+                if reason != 'W1_D1_ALIGNED':
+                    if plan.get('macro_entry_context') != reason:
+                        print(f'[KAIROS_ENTRY_CONTEXT] pair={pair} break_ts={plan["break_ts"]} '
+                              f'state={reason}', flush=True)
+                    plan['macro_entry_context'] = reason
+                    continue
+                plan['macro_entry_context'] = reason
             if not primary.strong_break(m15,plan['break']):
                 plan['invalidated']=True
                 if rec.get('episode'):rec['episode']['consumed']=False
@@ -661,8 +682,11 @@ def scan(pair, tf_map, cutoff, decision, engine, path=DEFAULT_PATH):
             captures.extend(c for c in decision.get('ludo_liquidity_origins', [])
                             if c['native_capture_confirm_ts'] > recent_since)
         observed_now=int(time.time()*1000)
+        macro_entry_context = None
+        if os.environ.get('KAIROS_M15_MACRO_ENTRY_CONTEXT', '').strip().lower() == 'true':
+            macro_entry_context = decision.get('context_bias') or {}
         updated, events = advance(state, pair, captures, tf_map, cutoff, engine,
-                                  observed_ts=observed_now)
+                                  observed_ts=observed_now, macro_entry_context=macro_entry_context)
         if updated and updated.get('asof_ts')==cutoff:
             from kairos_early_m5 import observe
             updated,early_events=observe(updated,pair,tf_map,cutoff,observed_now)

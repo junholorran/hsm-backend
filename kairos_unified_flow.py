@@ -208,6 +208,10 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
         base = dict(notice_kind='UNIFIED_FLOW', tf=tf, direction=side, origin=origin,
                     sequence_id=sequence, break_level=event['level'], break_kind=event['kind'],
                     break_ts=closed, entry_authorized=False)
+        expected = {'H1': 'M5', 'H4': 'M15'}.get(origin['tf'])
+        early_break = progress.get((sequence, 'M1'), {}).get('break')
+        if tf == expected and balanced and early_break is not None and early_break < closed:
+            base['m1_anticipation_ts'] = early_break
         scope = (sequence, tf)
         is_first = scope not in first_observed
         first_observed.add(scope)
@@ -237,24 +241,7 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                 result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
                                    tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin))
     active = [event for event in result if event['origin'].get('expires_ts', cutoff + 1) > cutoff]
-    return _link_anticipation(sorted(active, key=lambda event: event['confirmation_close_ts']))
-
-
-def _link_anticipation(events):
-    prior_m1 = {}
-    for event in events:
-        key = (event['origin']['id'], event['sequence_id'], event['direction'])
-        if event['tipo'] not in ('UNIFIED_SHIFT', 'UNIFIED_ZONE'):
-            continue
-        if event['tf'] == 'M1':
-            prior_m1.setdefault(key, event)
-            continue
-        expected = {'H1': 'M5', 'H4': 'M15'}.get(event['origin']['tf'])
-        early = prior_m1.get(key)
-        if (event['tf'] == expected and early is not None
-                and early['break_ts'] < event['break_ts']):
-            event['m1_anticipation_ts'] = early['break_ts']
-    return events
+    return sorted(active, key=lambda event: event['confirmation_close_ts'])
 
 
 def _entry_timeframe_context(tf, origin_tf):

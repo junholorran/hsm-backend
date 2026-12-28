@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from dataclasses import asdict
 
 from kairos_alert_presentation import price, stamp
 from kairos_fast_flow_watch import (
@@ -11,6 +12,7 @@ from kairos_fast_flow_watch import (
 from kairos_fvg_force_shadow import _metrics
 from kairos_htf_fvg_alerts import HTF_FVG_TFS, formation_close
 from kairos_ludo_structure import structure_snapshot
+from kairos_setup_evidence_replay import assess_setup
 
 MAX_SEND_AGE_MS = 90_000
 
@@ -281,6 +283,7 @@ _shadow_events = {}
 
 def observe(pair, events, cutoff):
     """Emit real scanner evidence without publishing a Telegram plan."""
+    events = tuple(events)
     pending = _shadow_events.setdefault(pair, {})
     for key, closed in list(pending.items()):
         if closed < cutoff - RETRY_WINDOW:
@@ -290,6 +293,12 @@ def observe(pair, events, cutoff):
             continue
         pending[event['key']] = event['confirmation_close_ts']
         origin = event['origin']
+        evidence = assess_setup(event, events, cutoff_ts=cutoff)
+        print('[KAIROS_SETUP_EVIDENCE_SHADOW] ' + json.dumps({
+            'pair': pair, 'sequence_id': event['sequence_id'],
+            'tf': event['tf'], 'ready_ts': event['confirmation_close_ts'],
+            **asdict(evidence),
+        }, separators=(',', ':')), flush=True)
         print('[KAIROS_UNIFIED_SHADOW] ' + json.dumps({
             'pair': pair, 'sequence_id': event['sequence_id'], 'tf': event['tf'],
             'side': event['direction'], 'type': event['tipo'],

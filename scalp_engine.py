@@ -3553,6 +3553,11 @@ def _kairos_scan_latest_closed(pair, observed_ts, phase_state):
                         events = build_events(maps, fast_map, fast_cutoff, levels)
                         if flow_mode == 'LIVE':
                             result['htf_fvg_structure_events'].extend(events)
+                            if os.environ.get('KAIROS_SETUP_EVIDENCE_SHADOW') == 'true':
+                                try:
+                                    observe(pair, events, fast_cutoff)
+                                except Exception as audit_exc:
+                                    print(f'[KAIROS_SETUP_EVIDENCE_SHADOW] pair={pair} error={type(audit_exc).__name__}', flush=True)
                         else:
                             observe(pair, events, fast_cutoff)
                     except Exception as exc:

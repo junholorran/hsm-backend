@@ -54,3 +54,43 @@ def replay_outcome(
     if entry_ts is not None:
         return ReplayOutcome("open_at_cutoff", entry_ts)
     return ReplayOutcome("no_entry_in_sample")
+
+
+@dataclass(frozen=True)
+class ReplayComparison:
+    current: ReplayOutcome
+    candidate: ReplayOutcome
+    gross_r_delta: float | None
+    stop_avoided: bool
+    target_lost: bool
+
+
+def compare_pause(
+    trades: Iterable[tuple[int, float]],
+    *,
+    delivered_ts: int,
+    side: Literal["UP", "DOWN"],
+    entry: float,
+    stop: float,
+    target: float,
+    pause_ts: int | None,
+) -> ReplayComparison:
+    """Compare both rules on identical price data and an explicit pause."""
+    prices = tuple(trades)
+    if any(b[0] < a[0] for a, b in zip(prices, prices[1:])):
+        raise ValueError("Trade timestamps must be ordered")
+    plan = dict(delivered_ts=delivered_ts, side=side, entry=entry, stop=stop, target=target)
+    current = replay_outcome(prices, **plan)
+    candidate = replay_outcome(prices, **plan, pause_ts=pause_ts)
+    candidate_r = 0.0 if candidate.state == "paused" else candidate.gross_r
+    delta = (
+        candidate_r - current.gross_r
+        if current.gross_r is not None and candidate_r is not None else None
+    )
+    return ReplayComparison(
+        current=current,
+        candidate=candidate,
+        gross_r_delta=delta,
+        stop_avoided=current.state == "stop" and candidate.state == "paused",
+        target_lost=current.state == "target" and candidate.state == "paused",
+    )

@@ -240,6 +240,25 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
     return sorted(active, key=lambda event: event['confirmation_close_ts'])
 
 
+def _entry_timeframe_context(tf, origin_tf):
+    if origin_tf == 'H1':
+        required = 'M5'
+    elif origin_tf == 'H4':
+        required = 'M15'
+    else:
+        required = None
+
+    if tf == 'M1':
+        if required:
+            return f'Antecipação M1 · confirmação do plano {origin_tf} em {required}'
+        return f'Antecipação M1 · validar o plano de origem {origin_tf}'
+    if tf == 'M5' and required == 'M15':
+        return 'Refino M5 · confirmação do plano H4 em M15'
+    if tf == required:
+        return f'Tempo de confirmação do plano {origin_tf}'
+    return None
+
+
 def format_notice(pair, event):
     origin = event['origin']
     side = 'COMPRA' if event['direction'] == 'UP' else 'VENDA'
@@ -259,6 +278,9 @@ def format_notice(pair, event):
     lines = [f'{icon} KAIROS | {pair} · {side} {event["tf"]} · {stage}',
              f'Sequência {event["sequence_id"][:8]} · origem {reference}', detail,
              f'{event["break_kind"]} em {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal']
+    timeframe_context = _entry_timeframe_context(event['tf'], origin['tf'])
+    if timeframe_context:
+        lines.append(timeframe_context)
     if 'formation_close_ts' in origin:
         candles = ' · '.join(stamp(ts) for ts in origin['formation_ts'])
         lines.insert(2, f'Velas da origem (abertura, Portugal) {candles}')

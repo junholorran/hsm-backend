@@ -237,7 +237,24 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                 result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
                                    tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin))
     active = [event for event in result if event['origin'].get('expires_ts', cutoff + 1) > cutoff]
-    return sorted(active, key=lambda event: event['confirmation_close_ts'])
+    return _link_anticipation(sorted(active, key=lambda event: event['confirmation_close_ts']))
+
+
+def _link_anticipation(events):
+    prior_m1 = {}
+    for event in events:
+        key = (event['origin']['id'], event['sequence_id'], event['direction'])
+        if event['tipo'] not in ('UNIFIED_SHIFT', 'UNIFIED_ZONE'):
+            continue
+        if event['tf'] == 'M1':
+            prior_m1.setdefault(key, event)
+            continue
+        expected = {'H1': 'M5', 'H4': 'M15'}.get(event['origin']['tf'])
+        early = prior_m1.get(key)
+        if (event['tf'] == expected and early is not None
+                and early['break_ts'] < event['break_ts']):
+            event['m1_anticipation_ts'] = early['break_ts']
+    return events
 
 
 def _entry_timeframe_context(tf, origin_tf):
@@ -250,10 +267,10 @@ def _entry_timeframe_context(tf, origin_tf):
 
     if tf == 'M1':
         if required:
-            return f'Antecipação M1 · confirmação do plano {origin_tf} em {required}'
+            return f'Antecipação M1 · plano {origin_tf} aguarda {required}'
         return f'Antecipação M1 · validar o plano de origem {origin_tf}'
     if tf == 'M5' and required == 'M15':
-        return 'Refino M5 · confirmação do plano H4 em M15'
+        return 'Refino M5 · plano H4 aguarda M15'
     if tf == required:
         return f'Tempo de confirmação do plano {origin_tf}'
     return None
@@ -281,6 +298,8 @@ def format_notice(pair, event):
     timeframe_context = _entry_timeframe_context(event['tf'], origin['tf'])
     if timeframe_context:
         lines.append(timeframe_context)
+    if event.get('m1_anticipation_ts') is not None:
+        lines.append(f'Após antecipação M1 de {stamp(event["m1_anticipation_ts"])} Portugal')
     if 'formation_close_ts' in origin:
         candles = ' · '.join(stamp(ts) for ts in origin['formation_ts'])
         lines.insert(2, f'Velas da origem (abertura, Portugal) {candles}')

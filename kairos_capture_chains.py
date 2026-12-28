@@ -293,7 +293,47 @@ def _first_plan_intention(plan, capture, tf_map, snapshots):
     return min(candidates, key=lambda row: row[:2])[2] if candidates else None
 
 
-def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
+def _entry_session_ranges(candles, cutoff):
+    """Last complete Lisbon Asia, London and NY AM ranges before the trigger."""
+    windows = {'ASIA': (23, 8), 'LONDON': (8, 3), 'NY_AM': (13, 3)}
+    timezone = ZoneInfo('Europe/Lisbon')
+    groups = {}
+    for candle in candles:
+        ts = candle['t']
+        if ts + M15 > cutoff:
+            break
+        local = datetime.fromtimestamp(ts / 1000, timezone)
+        for label, (start_hour, hours) in windows.items():
+            elapsed = (local.hour - start_hour) % 24
+            if elapsed >= hours:
+                continue
+            start_ts = ts - (elapsed * 60 + local.minute) * 60_000
+            groups.setdefault((label, start_ts), []).append(candle)
+            break
+    result = {}
+    for (label, start), bars in sorted(groups.items(), key=lambda item: item[0][1]):
+        expected = windows[label][1] * 4
+        if [bar['t'] for bar in bars] != [start + i * M15 for i in range(expected)]:
+            continue
+        result[label] = dict(start_ts=start, end_ts=start + expected * M15,
+                             high=max(bar['h'] for bar in bars),
+                             low=min(bar['l'] for bar in bars))
+    return result
+
+
+def _macro_entry_context(side, context):
+    expected = {'UP': 'alta', 'DOWN': 'baixa'}[side]
+    readings = tuple(context.get(tf) for tf in ('W1', 'D1'))
+    directional = tuple(reading for reading in readings if reading in ('alta', 'baixa'))
+    if not directional:
+        return 'W1_D1_UNVERIFIED'
+    if any(reading != expected for reading in directional):
+        return 'W1_D1_CONFLICT'
+    return 'W1_D1_ALIGNED'
+
+
+def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None,
+            macro_entry_context=None):
     """Pure causal transition, returning copied state and immutable alert facts.
 
     First activation establishes a baseline. New captures are admitted using
@@ -564,6 +604,8 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                 if primary.enabled():
                     plan['primary_policy']=primary.POLICY
                     plan['break_strong']=True
+                    if macro_entry_context is not None:
+                        plan['session_ranges'] = _entry_session_ranges(m15, event['close_ts'])
                 plan['break'] = copy.deepcopy(event)
                 rec['plan'] = plan
         if origin_removed is not None and origin_removed <= cutoff:
@@ -577,6 +619,15 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
         if not plan or plan.get('invalidated') or plan.get('m5_zone'):
             continue
         if plan.get('primary_policy') and not plan.get('m15_zone'):
+            if macro_entry_context is not None:
+                reason = _macro_entry_context(plan['break']['side'], macro_entry_context)
+                if reason != 'W1_D1_ALIGNED':
+                    if plan.get('macro_entry_context') != reason:
+                        print(f'[KAIROS_ENTRY_CONTEXT] pair={pair} break_ts={plan["break_ts"]} '
+                              f'state={reason}', flush=True)
+                    plan['macro_entry_context'] = reason
+                    continue
+                plan['macro_entry_context'] = reason
             if not primary.strong_break(m15,plan['break']):
                 plan['invalidated']=True
                 if rec.get('episode'):rec['episode']['consumed']=False
@@ -590,7 +641,9 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None):
                      direction='LONG' if plan['break']['side']=='UP' else 'SHORT',
                      zone=zone,zone_tf='M15',parent_zone=zone,invalidation=plan['invalidation'],
                      h1_context=_h1_direction(h1, cutoff, h1_cache)[0],
-                     first_intention=plan['first_intention'])
+                     first_intention=plan['first_intention'],
+                     **({'session_ranges': plan['session_ranges']}
+                        if 'session_ranges' in plan else {}))
             elif cutoff>=plan['break']['close_ts']+M15:
                 plan['invalidated']=True
                 if rec.get('episode'):rec['episode']['consumed']=False
@@ -661,8 +714,11 @@ def scan(pair, tf_map, cutoff, decision, engine, path=DEFAULT_PATH):
             captures.extend(c for c in decision.get('ludo_liquidity_origins', [])
                             if c['native_capture_confirm_ts'] > recent_since)
         observed_now=int(time.time()*1000)
+        macro_entry_context = None
+        if os.environ.get('KAIROS_M15_MACRO_ENTRY_CONTEXT', '').strip().lower() == 'true':
+            macro_entry_context = decision.get('context_bias') or {}
         updated, events = advance(state, pair, captures, tf_map, cutoff, engine,
-                                  observed_ts=observed_now)
+                                  observed_ts=observed_now, macro_entry_context=macro_entry_context)
         if updated and updated.get('asof_ts')==cutoff:
             from kairos_early_m5 import observe
             updated,early_events=observe(updated,pair,tf_map,cutoff,observed_now)

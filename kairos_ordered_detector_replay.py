@@ -81,3 +81,29 @@ def order_existing_events(
             confirmed.get("M5"), confirmed.get("M15"), stage,
         ))
     return result
+
+
+def compare_detector_snapshot(
+    maps: Mapping,
+    candles: Mapping,
+    cutoff: int,
+    *,
+    bias: str | None,
+    liquidity_levels: Iterable[Mapping] = (),
+    previous_events: Iterable[Mapping] = (),
+) -> tuple[list[Mapping], list[OrderedSetup]]:
+    """Compare native scanner output with the ordered candidate at one cutoff.
+
+    The caller passes prior detector events from the same pair to preserve
+    confirmations that have already left the scanner's delivery window.
+    """
+    from kairos_unified_flow import build_events
+
+    current = build_events(maps, candles, cutoff, liquidity_levels)
+    history = {
+        event["key"]: event
+        for event in (*previous_events, *current)
+        if event["confirmation_close_ts"] <= cutoff
+    }
+    candidate = order_existing_events(history.values(), cutoff=cutoff, bias=bias)
+    return current, candidate

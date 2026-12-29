@@ -298,8 +298,6 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
             if closed >= cutoff - RETRY_WINDOW:
                 result.append(dict(base, key=f'UNIFIED|{sequence}|{tf}|SHIFT',
                                    confirmation_close_ts=closed, tipo='UNIFIED_SHIFT'))
-        if start is not None and tf == 'M15':
-            continue
         # Freeze the first qualifying zone even if it has already been consumed.
         protected = event.get('protected_level', event.get('opposite_level'))
         protected_origin = event.get('protected_origin_ts', event.get('opposite_origin_ts'))
@@ -329,7 +327,7 @@ def format_notice(pair, event):
     if ready:
         stage = 'AGUARDAR RETESTE'
     else:
-        stage = 'EM OBSERVAÇÃO' if observed or (fresh_start_ms() is not None and event['tf'] == 'M15') else 'AGUARDAR FVG'
+        stage = 'EM OBSERVAÇÃO' if observed else 'AGUARDAR FVG'
     icon = '🎯' if ready else '👀'
     lines = [f'{icon} KAIROS | {pair} · {side} {event["tf"]} · {stage}']
 

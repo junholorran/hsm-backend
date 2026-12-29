@@ -863,8 +863,13 @@ def message(event):
 
 def _entry_notice_allowed(event, *, emit_legacy_plans=True):
     stage = event.get('stage')
-    if not emit_legacy_plans and stage in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):
-        return False
+    if not emit_legacy_plans:
+        if stage in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):
+            return False
+        from kairos_unified_flow import fresh_start_ms
+        if fresh_start_ms() is not None and stage in (
+                'PLANO_EM_ATENCAO', 'PLANO_INVALIDADO', 'M5_POI_INVALIDATED'):
+            return False
     if stage in ('M15_QUEBRA', 'M5_ANTECIPADO', 'M5_ANTECIPADO_INVALIDADO'):
         return False
     if stage not in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):

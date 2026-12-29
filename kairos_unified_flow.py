@@ -29,6 +29,11 @@ def mode():
     return os.environ.get('KAIROS_UNIFIED_FLOW', 'SHADOW').strip().upper()
 
 
+def fresh_start_ms():
+    value = os.environ.get('KAIROS_UNIFIED_START_MS', '').strip()
+    return int(value) if value.isascii() and value.isdecimal() else None
+
+
 def _id(*parts):
     return hashlib.sha256(json.dumps(parts, separators=(',', ':')).encode()).hexdigest()[:16]
 
@@ -219,6 +224,10 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
     origins = [*_sweep_origins(candles, minute, liquidity_levels, cutoff),
                *_accepted_origins(minute, liquidity_levels, cutoff),
                *_poi_origins(maps, minute, cutoff, candles)]
+    start = fresh_start_ms()
+    if start is not None:
+        origins = [origin for origin in origins if origin['ts'] >= start
+                   and (origin.get('sweep') or {}).get('sweep_ts', origin['ts']) >= start]
     if not origins:
         return []
     timeline = []
@@ -265,6 +274,8 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
             if closed >= cutoff - RETRY_WINDOW:
                 result.append(dict(base, key=f'UNIFIED|{sequence}|{tf}|SHIFT',
                                    confirmation_close_ts=closed, tipo='UNIFIED_SHIFT'))
+        if start is not None and tf == 'M15':
+            continue
         # Freeze the first qualifying zone even if it has already been consumed.
         protected = event.get('protected_level', event.get('opposite_level'))
         protected_origin = event.get('protected_origin_ts', event.get('opposite_origin_ts'))
@@ -292,7 +303,7 @@ def format_notice(pair, event):
     if ready:
         stage = 'AGUARDAR RETESTE'
     else:
-        stage = 'EM OBSERVAÇÃO' if observed else 'AGUARDAR FVG'
+        stage = 'EM OBSERVAÇÃO' if observed or (fresh_start_ms() is not None and event['tf'] == 'M15') else 'AGUARDAR FVG'
     icon = '🎯' if ready else '👀'
     lines = [f'{icon} KAIROS | {pair} · {side} {event["tf"]} · {stage}']
 

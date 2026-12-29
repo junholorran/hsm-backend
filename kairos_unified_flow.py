@@ -188,7 +188,7 @@ def _qualifies(origin, event):
     return event['close'] > origin['top'] if up else event['close'] < origin['bottom']
 
 
-def _next_liquidity(levels, minute, entry, side, cutoff):
+def _next_liquidity(levels, minute, entry, side, cutoff, *, timeframes=HTF_FVG_TFS):
     """Choose the closest intact structural level known when publishing the plan."""
     up = side == 'UP'
     kinds = HIGH_LEVELS if up else LOW_LEVELS
@@ -197,7 +197,7 @@ def _next_liquidity(levels, minute, entry, side, cutoff):
     for level in levels:
         tf, kind = level.get('tf'), level.get('type')
         known, value = level.get('confirmed_ts'), level.get('level')
-        if (tf not in HTF_FVG_TFS or kind not in kinds or known is None or value is None
+        if (tf not in timeframes or kind not in kinds or known is None or value is None
                 or known > cutoff or (value <= entry if up else value >= entry)):
             continue
         if any(level.get(field) is not None and level[field] <= cutoff
@@ -287,9 +287,11 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                     and break_fvg(rows, causal_break, minute, duration)):
                 entry = zone['fvg_top'] if side == 'UP' else zone['fvg_bottom']
                 target = _next_liquidity(liquidity_levels, minute, entry, side, cutoff)
+                higher_target = _next_liquidity(
+                    liquidity_levels, minute, entry, side, cutoff, timeframes=('W1', 'D1', 'H4'))
                 result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
                                    tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin,
-                                   liquidity_target=target))
+                                   liquidity_target=target, higher_liquidity_target=higher_target))
     active = [event for event in result if event['origin'].get('expires_ts', cutoff + 1) > cutoff]
     return sorted(active, key=lambda event: event['confirmation_close_ts'])
 
@@ -319,6 +321,9 @@ def format_notice(pair, event):
             lines.append(f'TP {price(level)} · {target["tf"]} {target["kind"]}{reward}')
         else:
             lines.append('TP · sem alvo de liquidez confirmado')
+        higher = event.get('higher_liquidity_target')
+        if higher and (not target or higher['price'] != target['price']):
+            lines.append(f'Liquidez maior {price(higher["price"])} · {higher["tf"]} {higher["kind"]}')
 
     if 'sweep' in origin:
         reference = f'{origin["tf"]} {origin["kind"]} {price(origin["price"])}'

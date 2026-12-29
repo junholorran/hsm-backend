@@ -282,50 +282,47 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
 
 def format_notice(pair, event):
     origin = event['origin']
-    side = 'COMPRA' if event['direction'] == 'UP' else 'VENDA'
-    stage = 'AGUARDAR RETESTE' if 'fvg_bottom' in event else 'QUEBRA COM DESLOCAMENTO'
+    up = event['direction'] == 'UP'
+    side = 'COMPRA' if up else 'VENDA'
+    ready = 'fvg_bottom' in event
     observed = event.get('tipo') == 'UNIFIED_STRUCTURE_OBSERVED'
-    if observed:
-        stage = 'PRIMEIRA QUEBRA · EM OBSERVAÇÃO'
-    if 'sweep' in origin:
-        level = origin['sweep']
-        reference = f'{origin["tf"]} {origin["kind"]} @ {price(origin["price"])}'
-        if origin.get('accepted'):
-            detail = (f'Continuação · fecho além do nível {stamp(level["sweep_ts"])}'
-                      f' · reteste sustentado {stamp(origin["ts"])}')
-        else:
-            detail = (f'Reversão · varredura {stamp(level["sweep_ts"])}'
-                      f' · nível recuperado {stamp(origin["ts"])}')
+    if ready:
+        stage = 'AGUARDAR RETESTE'
     else:
-        reference = f'{origin["tf"]} {origin["kind"]} {price(origin["bottom"])}–{price(origin["top"])}'
-        detail = f'Toque confirmado {stamp(origin["ts"])} Portugal'
-    icon = '👀' if observed else '🎯'
-    lines = [f'{icon} KAIROS | {pair} · {side} {event["tf"]} · {stage}',
-             f'Sequência {event["sequence_id"][:8]} · origem {reference}', detail,
-             f'{event["break_kind"]} em {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal']
-    if 'formation_close_ts' in origin:
-        candles = ' · '.join(stamp(ts) for ts in origin['formation_ts'])
-        lines.insert(2, f'Velas da origem (abertura, Portugal) {candles}')
-    if 'fvg_bottom' in event:
-        entry = event['fvg_top'] if side == 'COMPRA' else event['fvg_bottom']
+        stage = 'EM OBSERVAÇÃO' if observed else 'AGUARDAR FVG'
+    icon = '🎯' if ready else '👀'
+    lines = [f'{icon} KAIROS | {pair} · {side} {event["tf"]} · {stage}']
+
+    if ready:
+        entry = event['fvg_top'] if up else event['fvg_bottom']
         stop = event['protection']
         risk = abs(entry - stop)
-        lines.extend([f'FVG {price(event["fvg_bottom"])}–{price(event["fvg_top"])} · limite {price(entry)}',
-                      f'Stop estrutural {price(stop)} · distância {price(risk)} ({risk / entry:.2%})'])
-        if event.get('protection_origin_ts') is not None:
-            lines.append(f'Pivô do stop: {stamp(event["protection_origin_ts"])} Portugal')
+        lines.append(f'Limite {price(entry)} · SL {price(stop)}')
         target = event.get('liquidity_target')
         if target:
             level = target['price']
             reward = f' · {abs(level - entry) / risk:.2f}R bruto' if risk else ''
-            lines.append(f'TP referido à liquidez: {price(level)} · {target["tf"]} {target["kind"]}{reward}')
-        elif 'liquidity_target' in event:
-            lines.append('TP · sem próxima liquidez intacta confirmada')
-        lines.append('Execução manual')
-    elif observed:
-        lines.append('Fecho confirmou a estrutura · deslocamento abaixo do filtro ou por validar · sem entrada')
+            lines.append(f'TP {price(level)} · {target["tf"]} {target["kind"]}{reward}')
+        else:
+            lines.append('TP · sem alvo de liquidez confirmado')
+
+    if 'sweep' in origin:
+        reference = f'{origin["tf"]} {origin["kind"]} {price(origin["price"])}'
+        reaction = ('Continuação · aceitação e reteste' if origin.get('accepted')
+                    else 'Reversão · varredura e recuperação')
     else:
-        lines.append('Aguardar FVG causal fechado · sem entrada')
+        reference = f'{origin["tf"]} {origin["kind"]} {price(origin["bottom"])}–{price(origin["top"])}'
+        reaction = 'Toque'
+
+    lines.append(f'{reaction} · {reference}')
+    lines.append(f'{event["break_kind"]} {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal')
+    if ready:
+        lines.append(f'FVG {price(event["fvg_bottom"])}–{price(event["fvg_top"])} · execução manual')
+    elif observed:
+        lines.append('Deslocamento por validar · sem entrada')
+    else:
+        lines.append('Sem entrada')
+    lines.append(f'Sequência {event["sequence_id"][:8]}')
     return '\n'.join(lines)
 
 

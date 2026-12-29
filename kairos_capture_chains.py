@@ -752,7 +752,7 @@ def scan(pair, tf_map, cutoff, decision, engine, path=DEFAULT_PATH):
             if mode() == 'LIVE' and start is not None:
                 from kairos_notice_context import closed_market_updates
                 since = max(start, previous_context.get('market_close_asof', start))
-                closes = closed_market_updates(tf_map, since, cutoff)
+                closes = closed_market_updates(tf_map, since, cutoff, engine=engine)
                 if closes:
                     key = f'MARKET_CLOSE:{pair}:' + ':'.join(
                         f"{row['tf']}={row['close_ts']}" for row in closes)

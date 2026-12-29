@@ -747,6 +747,20 @@ def scan(pair, tf_map, cutoff, decision, engine, path=DEFAULT_PATH):
             context['m15_chart'] = [bar for bar in (tf_map.get('M15') or [])
                                     if bar['t'] + M15 <= cutoff][-42:]
             context['range_model_asof'] = cutoff
+            from kairos_unified_flow import fresh_start_ms, mode
+            start = fresh_start_ms()
+            if mode() == 'LIVE' and start is not None:
+                from kairos_notice_context import closed_market_updates
+                since = max(start, previous_context.get('market_close_asof', start))
+                closes = closed_market_updates(tf_map, since, cutoff, engine=engine)
+                if closes:
+                    key = f'MARKET_CLOSE:{pair}:' + ':'.join(
+                        f"{row['tf']}={row['close_ts']}" for row in closes)
+                    events.append(dict(key=key, capture_id=key, pair=pair, stage='MARKET_CLOSE',
+                                       observed_ts=observed_now, updates=closes,
+                                       causal_policy_version=CAUSAL_POLICY_VERSION,
+                                       entry_authorized=False))
+                context['market_close_asof'] = cutoff
             context.setdefault('notice_since',notice_since)
             db.execute('INSERT OR REPLACE INTO chain_notice_context VALUES(?,?)',(pair,json.dumps(context)))
             if os.environ.get('KAIROS_ENTRY_STRUCTURE','').strip().upper()=='LUDO':
@@ -863,8 +877,13 @@ def message(event):
 
 def _entry_notice_allowed(event, *, emit_legacy_plans=True):
     stage = event.get('stage')
-    if not emit_legacy_plans and stage in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):
-        return False
+    if not emit_legacy_plans:
+        if stage in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):
+            return False
+        from kairos_unified_flow import fresh_start_ms
+        if fresh_start_ms() is not None and stage in (
+                'PLANO_EM_ATENCAO', 'PLANO_INVALIDADO', 'M5_POI_INVALIDATED'):
+            return False
     if stage in ('M15_QUEBRA', 'M5_ANTECIPADO', 'M5_ANTECIPADO_INVALIDADO'):
         return False
     if stage not in ('M15_ARMADO', 'M5_ARMADO', 'RETESTE_OBSERVADO'):

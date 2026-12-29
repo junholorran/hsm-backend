@@ -70,6 +70,69 @@ def daily_bias_context(rows, cutoff):
                 lows=list(map(str, lows[:2])), highs=list(map(str, highs[:2])))
 
 
+def _closed_zone_changes(zones, candle_open):
+    changes = []
+    for zone in zones:
+        if zone.get('flip_ts') == candle_open and zone.get('mother_fvg_id'):
+            action = 'inversão confirmada'
+        elif (zone.get('invalidated_ts') == candle_open
+              and zone.get('state') == 'INVALIDADA'
+              and 'EVICTION' not in (zone.get('invalidation_basis') or '')):
+            action = 'invalidado'
+        else:
+            continue
+        changes.append(dict(kind=zone['tipo'], bottom=zone['bottom'],
+                            top=zone['top'], action=action))
+    return changes
+
+
+def closed_market_updates(tf_map, since, cutoff, engine=None):
+    """Report one new native close per timeframe."""
+    from kairos_htf_fvg_alerts import formation_close
+
+    if since >= cutoff:
+        return []
+    updates = []
+    for tf in ('W1', 'D1', 'H4', 'H1'):
+        rows = sorted((row for row in tf_map.get(tf, [])
+                       if formation_close({'created_ts': row['t']}, tf) <= cutoff),
+                      key=lambda row: row['t'])
+        if len(rows) < 2:
+            continue
+        previous, current = rows[-2:]
+        closed = formation_close({'created_ts': current['t']}, tf)
+        if closed <= since or formation_close({'created_ts': previous['t']}, tf) != current['t']:
+            continue
+        changes = []
+        if engine is not None:
+            zones = engine._kairos_fvg_states(rows) + engine._kairos_order_blocks_map(rows)
+            changes = _closed_zone_changes(zones, current['t'])
+        updates.append(dict(tf=tf, close_ts=closed, close=current['c'],
+                            previous_high=previous['h'], previous_low=previous['l'],
+                            took_high=current['h'] > previous['h'],
+                            took_low=current['l'] < previous['l'], zones=changes))
+    return updates
+
+
+def _market_close_page(pair, event):
+    lines = [f'KAIROS | {pair} · FECHO DE VELA']
+    for row in event['updates']:
+        close, high, low = row['close'], row['previous_high'], row['previous_low']
+        position = ('fechou acima da máxima anterior' if close > high else
+                    'fechou abaixo da mínima anterior' if close < low else
+                    'fechou dentro da faixa anterior')
+        touches = []
+        if row['took_high']:
+            touches.append(f'máxima {price(high)} ultrapassada')
+        if row['took_low']:
+            touches.append(f'mínima {price(low)} ultrapassada')
+        evidence = ' · ' + ' · '.join(touches) if touches else ''
+        lines.append(f'{row["tf"]} {stamp(row["close_ts"])} Portugal · {price(close)} · {position}{evidence}')
+        for zone in row.get('zones', []):
+            lines.append(f'{zone["kind"]} {price(zone["bottom"])}–{price(zone["top"])} · {zone["action"]}')
+    return html.escape('\n'.join(lines))
+
+
 def _valid_radar(r,cutoff):
     ts=r.get('timestamp')
     return (isinstance(ts,(int,float)) and math.isfinite(ts) and ts<=cutoff
@@ -359,17 +422,21 @@ def _compact_brief_pages(groups, now_ts, daily):
 def format_pair_update(pair,groups,context,now_ts=None,*,with_cards=False):
     # Ready plans get their own short message, outside the context envelope.
     captures = {}
+    closes = {}
     remaining = []
     for group in groups:
         rest = []
         for event in group['events']:
-            if is_h4_swing_capture(event):
+            if event['stage'] == 'MARKET_CLOSE':
+                closes.setdefault(event['capture_id'], event)
+            elif is_h4_swing_capture(event):
                 captures.setdefault(event['capture_id'], event)
             else:
                 rest.append(event)
         if rest:
             remaining.append(dict(group, events=rest))
-    pages = [_h4_swing_capture_page(pair, event) for event in captures.values()]
+    pages = [_market_close_page(pair, event) for event in closes.values()]
+    pages.extend(_h4_swing_capture_page(pair, event) for event in captures.values())
     groups = remaining
     entries={};others=[]
     from kairos_notice_brief import plan_ref

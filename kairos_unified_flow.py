@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from bisect import bisect_left
 from dataclasses import asdict
 
 from kairos_alert_presentation import price, stamp
@@ -26,6 +27,11 @@ PRIORITY = {tf: len(HTF_FVG_TFS) - i for i, tf in enumerate(HTF_FVG_TFS)}
 
 def mode():
     return os.environ.get('KAIROS_UNIFIED_FLOW', 'SHADOW').strip().upper()
+
+
+def fresh_start_ms():
+    value = os.environ.get('KAIROS_UNIFIED_START_MS', '').strip()
+    return int(value) if value.isascii() and value.isdecimal() else None
 
 
 def _id(*parts):
@@ -68,10 +74,17 @@ def _poi_origins(maps, minute, cutoff, candles=None):
             for zone in frame.get(collection, []):
                 kind = zone.get('tipo', '')
                 ob = collection == 'order_blocks'
+                inverted = kind in ('IFVG_bullish', 'IFVG_bearish')
                 if ob:
                     if kind not in ('OB_bullish', 'OB_bearish') or zone.get('state') != 'ATIVA':
                         continue
                     formed = zone.get('break_ts')
+                elif inverted:
+                    if zone.get('state') != 'IFVG' or not zone.get('mother_fvg_id'):
+                        continue
+                    formed = zone.get('flip_ts')
+                    if formed is None or formed <= (zone.get('created_ts') or 0):
+                        continue
                 else:
                     if kind not in ('FVG_bullish', 'FVG_bearish') or zone.get('state') not in ('ATIVA', 'TOCADA', 'PARCIAL'):
                         continue
@@ -86,17 +99,35 @@ def _poi_origins(maps, minute, cutoff, candles=None):
                     continue
                 evidence = {}
                 if not ob:
-                    formation = _fvg_formation(native.get(tf, []), tf, formed, kind, bottom, top)
+                    mother_kind = kind
+                    formed_at = formed
+                    if inverted:
+                        mother_kind = 'FVG_bearish' if kind == 'IFVG_bullish' else 'FVG_bullish'
+                        formed_at = zone['created_ts']
+                        flip = next((bar for bar in reversed(native.get(tf, []))
+                                     if bar['t'] == formed), None)
+                        if flip is None:
+                            continue
+                        body_crossed = (max(flip['o'], flip['c']) > top if kind == 'IFVG_bullish'
+                                        else min(flip['o'], flip['c']) < bottom)
+                        if not body_crossed:
+                            continue
+                        evidence.update(flip_open_ts=formed, flip_close_ts=ready,
+                                        mother_fvg_id=zone['mother_fvg_id'])
+                    formation = _fvg_formation(native.get(tf, []), tf, formed_at,
+                                               mother_kind, bottom, top)
                     if formation is None:
                         continue
-                    evidence = dict(formation_ts=formation, formation_close_ts=ready)
+                    evidence.update(formation_ts=formation,
+                                    formation_close_ts=formation_close({'created_ts': formed_at}, tf))
                 previous_touch = False
                 for index, bar in enumerate(minute):
                     touched = bar['t'] >= ready and bar['h'] >= bottom and bar['l'] <= top
                     if index and touched and not previous_touch and bar['t'] + MINUTE >= since:
                         touch = bar['t'] + MINUTE
                         yield dict(id=_id('POI', tf, kind, formed, bottom, top, touch),
-                                   tf=tf, kind=kind, ts=touch, bottom=bottom, top=top, **evidence)
+                                   tf=tf, kind=kind, ts=touch, bottom=bottom, top=top,
+                                   side='UP' if kind.endswith('_bullish') else 'DOWN', **evidence)
                     previous_touch = touched
 
 
@@ -110,9 +141,19 @@ def _sweep_origins(candles, minute, levels, cutoff):
         tf, kind, value = level['tf'], level['tipo'], level['level']
         if tf not in HTF_FVG_TFS or kind not in HIGH_LEVELS | LOW_LEVELS:
             continue
-        yield dict(id=_id('SWEEP', tf, kind, value, level['sweep_ts']),
-                   tf=tf, kind=kind, ts=level['reclaim_ts'], price=value,
-                   side=event['direction'], sweep=level)
+        reclaimed = level['reclaim_ts']
+        up = event['direction'] == 'UP'
+        origin = dict(id=_id('SWEEP', tf, kind, value, level['sweep_ts']),
+                      tf=tf, kind=kind, ts=reclaimed, price=value,
+                      side=event['direction'], sweep=level)
+        for bar in minute:
+            if bar['t'] < reclaimed:
+                continue
+            lost_level = bar['c'] < value if up else bar['c'] > value
+            if lost_level:
+                origin['expires_ts'] = bar['t'] + MINUTE
+                break
+        yield origin
 
 
 def _accepted_origins(minute, levels, cutoff):
@@ -163,13 +204,41 @@ def _qualifies(origin, event):
     closed = event['close_ts']
     if not 0 < closed - origin['ts'] <= TOUCH_WINDOW:
         return False
-    if origin.get('expires_ts', closed + 1) <= closed:
+    if origin.get('expires_ts', closed + 1) <= closed or origin['side'] != event['side']:
         return False
     up = event['side'] == 'UP'
     if 'sweep' in origin:
-        return origin['side'] == event['side'] and (
-            event['close'] > origin['price'] if up else event['close'] < origin['price'])
+        return event['close'] > origin['price'] if up else event['close'] < origin['price']
     return event['close'] > origin['top'] if up else event['close'] < origin['bottom']
+
+
+def _next_liquidity(levels, minute, entry, side, cutoff, *, timeframes=HTF_FVG_TFS):
+    """Choose the closest intact structural level known when publishing the plan."""
+    up = side == 'UP'
+    kinds = HIGH_LEVELS if up else LOW_LEVELS
+    times = [bar['t'] for bar in minute]
+    candidates = []
+    for level in levels:
+        tf, kind = level.get('tf'), level.get('type')
+        known, value = level.get('confirmed_ts'), level.get('level')
+        if (tf not in timeframes or kind not in kinds or known is None or value is None
+                or known > cutoff or (value <= entry if up else value >= entry)):
+            continue
+        if any(level.get(field) is not None and level[field] <= cutoff
+               for field in ('captured_ts', 'capture_confirm_ts')):
+            continue
+        if known < times[0]:
+            native_state_known = ('capture_confirm_ts' in level or
+                                  (level.get('state') == 'ACTIVE' and 'captured_ts' in level))
+            if not native_state_known:
+                continue
+        since = bisect_left(times, known)
+        if any(bar['h'] >= value if up else bar['l'] <= value for bar in minute[since:]):
+            continue
+        candidates.append(dict(tf=tf, kind=kind, price=value, confirmed_ts=known))
+    return min(candidates, key=lambda level: (
+        abs(level['price'] - entry), -PRIORITY[level['tf']], level['kind']
+    ), default=None)
 
 
 def build_events(maps, candles, cutoff, liquidity_levels=()):
@@ -179,6 +248,10 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
     origins = [*_sweep_origins(candles, minute, liquidity_levels, cutoff),
                *_accepted_origins(minute, liquidity_levels, cutoff),
                *_poi_origins(maps, minute, cutoff, candles)]
+    start = fresh_start_ms()
+    if start is not None:
+        origins = [origin for origin in origins if origin['ts'] >= start
+                   and (origin.get('sweep') or {}).get('sweep_ts', origin['ts']) >= start]
     if not origins:
         return []
     timeline = []
@@ -234,47 +307,65 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
             state['has_zone'] = True
             if (zone['confirmation_close_ts'] >= cutoff - RETRY_WINDOW
                     and break_fvg(rows, causal_break, minute, duration)):
+                entry = zone['fvg_top'] if side == 'UP' else zone['fvg_bottom']
+                target = _next_liquidity(liquidity_levels, minute, entry, side, cutoff)
+                higher_target = _next_liquidity(
+                    liquidity_levels, minute, entry, side, cutoff, timeframes=('W1', 'D1', 'H4'))
                 result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
-                                   tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin))
+                                   tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin,
+                                   liquidity_target=target, higher_liquidity_target=higher_target))
     active = [event for event in result if event['origin'].get('expires_ts', cutoff + 1) > cutoff]
     return sorted(active, key=lambda event: event['confirmation_close_ts'])
 
 
 def format_notice(pair, event):
     origin = event['origin']
-    side = 'COMPRA' if event['direction'] == 'UP' else 'VENDA'
-    stage = 'AGUARDAR RETESTE' if 'fvg_bottom' in event else 'QUEBRA COM DESLOCAMENTO'
+    up = event['direction'] == 'UP'
+    side = 'COMPRA' if up else 'VENDA'
+    ready = 'fvg_bottom' in event
     observed = event.get('tipo') == 'UNIFIED_STRUCTURE_OBSERVED'
-    if observed:
-        stage = 'PRIMEIRA QUEBRA · EM OBSERVAÇÃO'
-    if 'sweep' in origin:
-        level = origin['sweep']
-        reference = f'{origin["tf"]} {origin["kind"]} @ {price(origin["price"])}'
-        reaction = 'aceitação e reteste' if origin.get('accepted') else 'recuperação'
-        detail = f'Captura {stamp(level["sweep_ts"])} · {reaction} {stamp(origin["ts"])}'
+    if ready:
+        stage = 'AGUARDAR RETESTE'
     else:
-        reference = f'{origin["tf"]} {origin["kind"]} {price(origin["bottom"])}–{price(origin["top"])}'
-        detail = f'Toque confirmado {stamp(origin["ts"])} Portugal'
-    icon = '👀' if observed else '🎯'
-    lines = [f'{icon} KAIROS | {pair} · {side} {event["tf"]} · {stage}',
-             f'Sequência {event["sequence_id"][:8]} · origem {reference}', detail,
-             f'{event["break_kind"]} em {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal']
-    if 'formation_close_ts' in origin:
-        candles = ' · '.join(stamp(ts) for ts in origin['formation_ts'])
-        lines.insert(2, f'Velas da origem (abertura, Portugal) {candles}')
-    if 'fvg_bottom' in event:
-        entry = event['fvg_top'] if side == 'COMPRA' else event['fvg_bottom']
+        stage = 'EM OBSERVAÇÃO' if observed else 'AGUARDAR FVG'
+    icon = '🎯' if ready else '👀'
+    lines = [f'{icon} KAIROS | {pair} · {side} {event["tf"]} · {stage}']
+
+    if ready:
+        entry = event['fvg_top'] if up else event['fvg_bottom']
         stop = event['protection']
         risk = abs(entry - stop)
-        lines.extend([f'FVG {price(event["fvg_bottom"])}–{price(event["fvg_top"])} · limite {price(entry)}',
-                      f'Stop estrutural {price(stop)} · distância {price(risk)} ({risk / entry:.2%})'])
-        if event.get('protection_origin_ts') is not None:
-            lines.append(f'Pivô do stop: {stamp(event["protection_origin_ts"])} Portugal')
-        lines.append('Execução manual')
-    elif observed:
-        lines.append('Fecho confirmou a estrutura · deslocamento abaixo do filtro ou por validar · sem entrada')
+        lines.append(f'Limite {price(entry)} · SL {price(stop)}')
+        target = event.get('liquidity_target')
+        if target:
+            level = target['price']
+            reward = f' · {abs(level - entry) / risk:.2f}R bruto' if risk else ''
+            lines.append(f'TP {price(level)} · {target["tf"]} {target["kind"]}{reward}')
+        else:
+            lines.append('TP · sem alvo de liquidez confirmado')
+        higher = event.get('higher_liquidity_target')
+        if higher and (not target or higher['price'] != target['price']):
+            lines.append(f'Liquidez maior {price(higher["price"])} · {higher["tf"]} {higher["kind"]}')
+
+    if 'sweep' in origin:
+        reference = f'{origin["tf"]} {origin["kind"]} {price(origin["price"])}'
+        reaction = ('Continuação · aceitação e reteste' if origin.get('accepted')
+                    else 'Reversão · varredura e recuperação')
     else:
-        lines.append('Aguardar FVG causal fechado · sem entrada')
+        reference = f'{origin["tf"]} {origin["kind"]} {price(origin["bottom"])}–{price(origin["top"])}'
+        reaction = 'Toque'
+
+    lines.append(f'{reaction} · {reference}')
+    if origin.get('flip_close_ts') is not None:
+        lines.append(f'Inversão confirmada em {stamp(origin["flip_close_ts"])} Portugal')
+    lines.append(f'{event["break_kind"]} {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal')
+    if ready:
+        lines.append(f'FVG {price(event["fvg_bottom"])}–{price(event["fvg_top"])} · execução manual')
+    elif observed:
+        lines.append('Deslocamento por validar · sem entrada')
+    else:
+        lines.append('Sem entrada')
+    lines.append(f'Sequência {event["sequence_id"][:8]}')
     return '\n'.join(lines)
 
 

@@ -198,8 +198,11 @@ def _next_liquidity(levels, minute, entry, side, cutoff):
         if any(level.get(field) is not None and level[field] <= cutoff
                for field in ('captured_ts', 'capture_confirm_ts')):
             continue
-        if known < times[0] and 'capture_confirm_ts' not in level:
-            continue
+        if known < times[0]:
+            native_state_known = ('capture_confirm_ts' in level or
+                                  (level.get('state') == 'ACTIVE' and 'captured_ts' in level))
+            if not native_state_known:
+                continue
         since = bisect_left(times, known)
         if any(bar['h'] >= value if up else bar['l'] <= value for bar in minute[since:]):
             continue

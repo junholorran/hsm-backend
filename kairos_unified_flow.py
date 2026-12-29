@@ -229,7 +229,6 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
     selected = {}
     first_observed = set()
     result = []
-    live_zones = []
     for closed, duration, tf, rows, event in sorted(timeline, key=lambda row: row[:2]):
         side = event['side']
         balanced = _metrics(rows, event['index'], side, duration)['experimental_balanced'] is True
@@ -270,39 +269,18 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
         zone = break_fvg(rows, causal_break, [], duration)
         if zone and zone['fvg_displacement'] is True:
             state['has_zone'] = True
-            if (origin.get('expires_ts', cutoff + 1) <= cutoff
-                    or not break_fvg(rows, causal_break, minute, duration)):
-                continue
-            live_zones.append(base)
-            if zone['confirmation_close_ts'] >= cutoff - RETRY_WINDOW:
+            if (zone['confirmation_close_ts'] >= cutoff - RETRY_WINDOW
+                    and break_fvg(rows, causal_break, minute, duration)):
                 entry = zone['fvg_top'] if side == 'UP' else zone['fvg_bottom']
                 target = _next_liquidity(liquidity_levels, minute, entry, side, cutoff)
                 result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
                                    tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin,
                                    liquidity_target=target))
     active = [event for event in result if event['origin'].get('expires_ts', cutoff + 1) > cutoff]
-    directions = {zone['direction'] for zone in live_zones}
-    if len(directions) > 1:
-        pending = [event for event in active if event['tipo'] == 'UNIFIED_ZONE']
-        if not pending:
-            return []
-        newest = max(pending, key=lambda event: event['confirmation_close_ts'])
-        conflict_id = _id(*sorted({zone['sequence_id'] for zone in live_zones}))
-        return [dict(notice_kind='UNIFIED_FLOW', tipo='UNIFIED_DIRECTION_CONFLICT',
-                     key=f'UNIFIED|CONFLICT|{conflict_id}', sequence_id=conflict_id,
-                     confirmation_close_ts=newest['confirmation_close_ts'],
-                     tf=newest['tf'], origin=newest['origin'], direction=None,
-                     break_ts=newest['break_ts'], break_level=newest['break_level'],
-                     entry_authorized=False)]
-    if directions:
-        active = [event for event in active if event['direction'] in directions]
     return sorted(active, key=lambda event: event['confirmation_close_ts'])
 
 
 def format_notice(pair, event):
-    if event.get('tipo') == 'UNIFIED_DIRECTION_CONFLICT':
-        return (f'⏸ KAIROS | {pair} · EM OBSERVAÇÃO\n'
-                'Compra e venda em conflito · sem nova entrada')
     origin = event['origin']
     up = event['direction'] == 'UP'
     side = 'COMPRA' if up else 'VENDA'

@@ -70,7 +70,23 @@ def daily_bias_context(rows, cutoff):
                 lows=list(map(str, lows[:2])), highs=list(map(str, highs[:2])))
 
 
-def closed_market_updates(tf_map, since, cutoff):
+def _closed_zone_changes(zones, candle_open):
+    changes = []
+    for zone in zones:
+        if zone.get('flip_ts') == candle_open and zone.get('mother_fvg_id'):
+            action = 'inversão confirmada'
+        elif (zone.get('invalidated_ts') == candle_open
+              and zone.get('state') == 'INVALIDADA'
+              and 'EVICTION' not in (zone.get('invalidation_basis') or '')):
+            action = 'invalidado'
+        else:
+            continue
+        changes.append(dict(kind=zone['tipo'], bottom=zone['bottom'],
+                            top=zone['top'], action=action))
+    return changes
+
+
+def closed_market_updates(tf_map, since, cutoff, engine=None):
     """Report one new native close per timeframe."""
     from kairos_htf_fvg_alerts import formation_close
 
@@ -87,10 +103,14 @@ def closed_market_updates(tf_map, since, cutoff):
         closed = formation_close({'created_ts': current['t']}, tf)
         if closed <= since or formation_close({'created_ts': previous['t']}, tf) != current['t']:
             continue
+        changes = []
+        if engine is not None:
+            zones = engine._kairos_fvg_states(rows) + engine._kairos_order_blocks_map(rows)
+            changes = _closed_zone_changes(zones, current['t'])
         updates.append(dict(tf=tf, close_ts=closed, close=current['c'],
                             previous_high=previous['h'], previous_low=previous['l'],
                             took_high=current['h'] > previous['h'],
-                            took_low=current['l'] < previous['l']))
+                            took_low=current['l'] < previous['l'], zones=changes))
     return updates
 
 
@@ -108,6 +128,8 @@ def _market_close_page(pair, event):
             touches.append(f'mínima {price(low)} ultrapassada')
         evidence = ' · ' + ' · '.join(touches) if touches else ''
         lines.append(f'{row["tf"]} {stamp(row["close_ts"])} Portugal · {price(close)} · {position}{evidence}')
+        for zone in row.get('zones', []):
+            lines.append(f'{zone["kind"]} {price(zone["bottom"])}–{price(zone["top"])} · {zone["action"]}')
     return html.escape('\n'.join(lines))
 
 

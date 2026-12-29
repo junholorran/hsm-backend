@@ -620,14 +620,8 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None,
             continue
         if plan.get('primary_policy') and not plan.get('m15_zone'):
             if macro_entry_context is not None:
-                reason = _macro_entry_context(plan['break']['side'], macro_entry_context)
-                if reason != 'W1_D1_ALIGNED':
-                    if plan.get('macro_entry_context') != reason:
-                        print(f'[KAIROS_ENTRY_CONTEXT] pair={pair} break_ts={plan["break_ts"]} '
-                              f'state={reason}', flush=True)
-                    plan['macro_entry_context'] = reason
-                    continue
-                plan['macro_entry_context'] = reason
+                plan['macro_entry_context'] = _macro_entry_context(
+                    plan['break']['side'], macro_entry_context)
             if not primary.strong_break(m15,plan['break']):
                 plan['invalidated']=True
                 if rec.get('episode'):rec['episode']['consumed']=False
@@ -642,6 +636,7 @@ def advance(state, pair, captures, tf_map, cutoff, engine, observed_ts=None,
                      zone=zone,zone_tf='M15',parent_zone=zone,invalidation=plan['invalidation'],
                      h1_context=_h1_direction(h1, cutoff, h1_cache)[0],
                      first_intention=plan['first_intention'],
+                     macro_entry_context=plan.get('macro_entry_context'),
                      **({'session_ranges': plan['session_ranges']}
                         if 'session_ranges' in plan else {}))
             elif cutoff>=plan['break']['close_ts']+M15:

@@ -237,12 +237,17 @@ def liquidity_notices(maps, candles, minute, levels, structures, cutoff):
         if event["kind"] == "CHoCH" and tf not in stages:
             stage = "CONFIRMATION" if stages else "SHIFT"
             stages[tf] = "SHIFT"
-        elif event["kind"] == "BOS" and stages.get(tf) == "SHIFT":
-            stage = "CONTINUATION"
+        elif event["kind"] == "BOS":
+            if stages.get(tf) == "SHIFT":
+                stage = "CONTINUATION"
+            elif tf in ("M5", "M15") and tf not in stages and age > 0:
+                stage = "CONFIRMATION" if stages else "SHIFT"
+            else:
+                continue
         else:
             continue
         displacement = _metrics(rows, event["index"], side, period)["experimental_balanced"]
-        if stage == "CONTINUATION":
+        if event["kind"] == "BOS":
             if displacement is not True:
                 continue
             stages[tf] = "CONTINUATION"
@@ -417,7 +422,6 @@ def format_watch(pair, event):
     if missing:
         lines.append("Falta para plano scalp: " + " / ".join(missing) + ".")
     return "\n".join(lines + ["CONTEXTO · SEM ORDEM · DEMO / MANUAL"])
-
 
 
 def confirmed_first_break_setup(event):

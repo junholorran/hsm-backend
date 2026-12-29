@@ -9,6 +9,7 @@ def candle(t, low=54.7, high=56, close=55):
 
 
 class UnifiedFlowTest(unittest.TestCase):
+    @patch.dict('os.environ', {'KAIROS_UNIFIED_START_MS': ''})
     def test_one_h4_origin_can_confirm_first_on_m1_then_m5_and_m15(self):
         minute = flow.MINUTE
         breakout_indices = {minute: 5, 5 * minute: 2, 15 * minute: 2}

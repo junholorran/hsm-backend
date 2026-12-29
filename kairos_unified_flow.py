@@ -97,7 +97,8 @@ def _poi_origins(maps, minute, cutoff, candles=None):
                     if index and touched and not previous_touch and bar['t'] + MINUTE >= since:
                         touch = bar['t'] + MINUTE
                         yield dict(id=_id('POI', tf, kind, formed, bottom, top, touch),
-                                   tf=tf, kind=kind, ts=touch, bottom=bottom, top=top, **evidence)
+                                   tf=tf, kind=kind, ts=touch, bottom=bottom, top=top,
+                                   side='UP' if kind.endswith('_bullish') else 'DOWN', **evidence)
                     previous_touch = touched
 
 
@@ -174,12 +175,11 @@ def _qualifies(origin, event):
     closed = event['close_ts']
     if not 0 < closed - origin['ts'] <= TOUCH_WINDOW:
         return False
-    if origin.get('expires_ts', closed + 1) <= closed:
+    if origin.get('expires_ts', closed + 1) <= closed or origin['side'] != event['side']:
         return False
     up = event['side'] == 'UP'
     if 'sweep' in origin:
-        return origin['side'] == event['side'] and (
-            event['close'] > origin['price'] if up else event['close'] < origin['price'])
+        return event['close'] > origin['price'] if up else event['close'] < origin['price']
     return event['close'] > origin['top'] if up else event['close'] < origin['bottom']
 
 

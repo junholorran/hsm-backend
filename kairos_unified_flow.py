@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from bisect import bisect_left
 from dataclasses import asdict
 
 from kairos_alert_presentation import price, stamp
@@ -182,6 +183,32 @@ def _qualifies(origin, event):
     return event['close'] > origin['top'] if up else event['close'] < origin['bottom']
 
 
+def _next_liquidity(levels, minute, entry, side, cutoff):
+    """Choose the closest intact structural level known when publishing the plan."""
+    up = side == 'UP'
+    kinds = HIGH_LEVELS if up else LOW_LEVELS
+    times = [bar['t'] for bar in minute]
+    candidates = []
+    for level in levels:
+        tf, kind = level.get('tf'), level.get('type')
+        known, value = level.get('confirmed_ts'), level.get('level')
+        if (tf not in HTF_FVG_TFS or kind not in kinds or known is None or value is None
+                or known > cutoff or (value <= entry if up else value >= entry)):
+            continue
+        if any(level.get(field) is not None and level[field] <= cutoff
+               for field in ('captured_ts', 'capture_confirm_ts')):
+            continue
+        if known < times[0] and 'capture_confirm_ts' not in level:
+            continue
+        since = bisect_left(times, known)
+        if any(bar['h'] >= value if up else bar['l'] <= value for bar in minute[since:]):
+            continue
+        candidates.append(dict(tf=tf, kind=kind, price=value, confirmed_ts=known))
+    return min(candidates, key=lambda level: (
+        abs(level['price'] - entry), -PRIORITY[level['tf']], level['kind']
+    ), default=None)
+
+
 def build_events(maps, candles, cutoff, liquidity_levels=()):
     minute = _closed(candles.get('M1', []), MINUTE, cutoff)
     if not minute:
@@ -244,8 +271,11 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
             state['has_zone'] = True
             if (zone['confirmation_close_ts'] >= cutoff - RETRY_WINDOW
                     and break_fvg(rows, causal_break, minute, duration)):
+                entry = zone['fvg_top'] if side == 'UP' else zone['fvg_bottom']
+                target = _next_liquidity(liquidity_levels, minute, entry, side, cutoff)
                 result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
-                                   tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin))
+                                   tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin,
+                                   liquidity_target=target))
     active = [event for event in result if event['origin'].get('expires_ts', cutoff + 1) > cutoff]
     return sorted(active, key=lambda event: event['confirmation_close_ts'])
 
@@ -284,6 +314,13 @@ def format_notice(pair, event):
                       f'Stop estrutural {price(stop)} · distância {price(risk)} ({risk / entry:.2%})'])
         if event.get('protection_origin_ts') is not None:
             lines.append(f'Pivô do stop: {stamp(event["protection_origin_ts"])} Portugal')
+        target = event.get('liquidity_target')
+        if target:
+            level = target['price']
+            reward = f' · {abs(level - entry) / risk:.2f}R bruto' if risk else ''
+            lines.append(f'TP referido à liquidez: {price(level)} · {target["tf"]} {target["kind"]}{reward}')
+        elif 'liquidity_target' in event:
+            lines.append('TP · sem próxima liquidez intacta confirmada')
         lines.append('Execução manual')
     elif observed:
         lines.append('Fecho confirmou a estrutura · deslocamento abaixo do filtro ou por validar · sem entrada')

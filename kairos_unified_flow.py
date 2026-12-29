@@ -74,10 +74,17 @@ def _poi_origins(maps, minute, cutoff, candles=None):
             for zone in frame.get(collection, []):
                 kind = zone.get('tipo', '')
                 ob = collection == 'order_blocks'
+                inverted = kind in ('IFVG_bullish', 'IFVG_bearish')
                 if ob:
                     if kind not in ('OB_bullish', 'OB_bearish') or zone.get('state') != 'ATIVA':
                         continue
                     formed = zone.get('break_ts')
+                elif inverted:
+                    if zone.get('state') != 'IFVG' or not zone.get('mother_fvg_id'):
+                        continue
+                    formed = zone.get('flip_ts')
+                    if formed is None or formed <= (zone.get('created_ts') or 0):
+                        continue
                 else:
                     if kind not in ('FVG_bullish', 'FVG_bearish') or zone.get('state') not in ('ATIVA', 'TOCADA', 'PARCIAL'):
                         continue
@@ -92,10 +99,27 @@ def _poi_origins(maps, minute, cutoff, candles=None):
                     continue
                 evidence = {}
                 if not ob:
-                    formation = _fvg_formation(native.get(tf, []), tf, formed, kind, bottom, top)
+                    mother_kind = kind
+                    formed_at = formed
+                    if inverted:
+                        mother_kind = 'FVG_bearish' if kind == 'IFVG_bullish' else 'FVG_bullish'
+                        formed_at = zone['created_ts']
+                        flip = next((bar for bar in reversed(native.get(tf, []))
+                                     if bar['t'] == formed), None)
+                        if flip is None:
+                            continue
+                        body_crossed = (max(flip['o'], flip['c']) > top if kind == 'IFVG_bullish'
+                                        else min(flip['o'], flip['c']) < bottom)
+                        if not body_crossed:
+                            continue
+                        evidence.update(flip_open_ts=formed, flip_close_ts=ready,
+                                        mother_fvg_id=zone['mother_fvg_id'])
+                    formation = _fvg_formation(native.get(tf, []), tf, formed_at,
+                                               mother_kind, bottom, top)
                     if formation is None:
                         continue
-                    evidence = dict(formation_ts=formation, formation_close_ts=ready)
+                    evidence.update(formation_ts=formation,
+                                    formation_close_ts=formation_close({'created_ts': formed_at}, tf))
                 previous_touch = False
                 for index, bar in enumerate(minute):
                     touched = bar['t'] >= ready and bar['h'] >= bottom and bar['l'] <= top
@@ -334,6 +358,8 @@ def format_notice(pair, event):
         reaction = 'Toque'
 
     lines.append(f'{reaction} · {reference}')
+    if origin.get('flip_close_ts') is not None:
+        lines.append(f'Inversão confirmada em {stamp(origin["flip_close_ts"])} Portugal')
     lines.append(f'{event["break_kind"]} {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal')
     if ready:
         lines.append(f'FVG {price(event["fvg_bottom"])}–{price(event["fvg_top"])} · execução manual')

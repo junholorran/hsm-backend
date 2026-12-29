@@ -110,9 +110,19 @@ def _sweep_origins(candles, minute, levels, cutoff):
         tf, kind, value = level['tf'], level['tipo'], level['level']
         if tf not in HTF_FVG_TFS or kind not in HIGH_LEVELS | LOW_LEVELS:
             continue
-        yield dict(id=_id('SWEEP', tf, kind, value, level['sweep_ts']),
-                   tf=tf, kind=kind, ts=level['reclaim_ts'], price=value,
-                   side=event['direction'], sweep=level)
+        reclaimed = level['reclaim_ts']
+        up = event['direction'] == 'UP'
+        origin = dict(id=_id('SWEEP', tf, kind, value, level['sweep_ts']),
+                      tf=tf, kind=kind, ts=reclaimed, price=value,
+                      side=event['direction'], sweep=level)
+        for bar in minute:
+            if bar['t'] < reclaimed:
+                continue
+            lost_level = bar['c'] < value if up else bar['c'] > value
+            if lost_level:
+                origin['expires_ts'] = bar['t'] + MINUTE
+                break
+        yield origin
 
 
 def _accepted_origins(minute, levels, cutoff):
@@ -250,8 +260,12 @@ def format_notice(pair, event):
     if 'sweep' in origin:
         level = origin['sweep']
         reference = f'{origin["tf"]} {origin["kind"]} @ {price(origin["price"])}'
-        reaction = 'aceitação e reteste' if origin.get('accepted') else 'recuperação'
-        detail = f'Captura {stamp(level["sweep_ts"])} · {reaction} {stamp(origin["ts"])}'
+        if origin.get('accepted'):
+            detail = (f'Continuação · fecho além do nível {stamp(level["sweep_ts"])}'
+                      f' · reteste sustentado {stamp(origin["ts"])}')
+        else:
+            detail = (f'Reversão · varredura {stamp(level["sweep_ts"])}'
+                      f' · nível recuperado {stamp(origin["ts"])}')
     else:
         reference = f'{origin["tf"]} {origin["kind"]} {price(origin["bottom"])}–{price(origin["top"])}'
         detail = f'Toque confirmado {stamp(origin["ts"])} Portugal'

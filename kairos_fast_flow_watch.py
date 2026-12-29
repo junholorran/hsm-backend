@@ -224,7 +224,7 @@ def liquidity_notices(maps, candles, minute, levels, structures, cutoff):
         if event["kind"] == "CHoCH" and opposite in active:
             opposite_stages = active[opposite][1]
             if tf in opposite_stages:
-                opposite_stages[tf] = ("ENDED", ts)
+                opposite_stages[tf] = "ENDED"
         if side not in active:
             continue
         episode, stages = active[side]
@@ -236,15 +236,12 @@ def liquidity_notices(maps, candles, minute, levels, structures, cutoff):
         rows, _ = structures[tf]
         if event["kind"] == "CHoCH" and tf not in stages:
             stage = "CONFIRMATION" if stages else "SHIFT"
-            stages[tf] = ("SHIFT", ts)
+            stages[tf] = "SHIFT"
         elif event["kind"] == "BOS":
-            tf_stage, _ = stages.get(tf, (None, None))
-            m1_stage, m1_shift_ts = stages.get("M1", (None, None))
-            if tf_stage == "SHIFT":
+            if stages.get(tf) == "SHIFT":
                 stage = "CONTINUATION"
-            elif (tf == "M5" and tf_stage is None
-                  and m1_stage in ("SHIFT", "CONTINUATION") and m1_shift_ts < ts):
-                stage = "CONFIRMATION"
+            elif tf in ("M5", "M15") and tf not in stages and age > 0:
+                stage = "CONFIRMATION" if stages else "SHIFT"
             else:
                 continue
         else:
@@ -253,8 +250,7 @@ def liquidity_notices(maps, candles, minute, levels, structures, cutoff):
         if event["kind"] == "BOS":
             if displacement is not True:
                 continue
-            _, shift_ts = stages.get(tf, (None, ts))
-            stages[tf] = ("CONTINUATION", shift_ts)
+            stages[tf] = "CONTINUATION"
         report = dict(episode, stage=stage, tf=tf, key=f"{episode['key']}|{stage}|{tf}",
                       break_kind=event["kind"], level=event["level"], close=event["close"],
                       confirmation_close_ts=ts, break_ts=ts, displacement=displacement)

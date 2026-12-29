@@ -204,11 +204,12 @@ def _qualifies(origin, event):
     closed = event['close_ts']
     if not 0 < closed - origin['ts'] <= TOUCH_WINDOW:
         return False
-    if origin.get('expires_ts', closed + 1) <= closed or origin['side'] != event['side']:
+    if origin.get('expires_ts', closed + 1) <= closed:
         return False
     up = event['side'] == 'UP'
     if 'sweep' in origin:
-        return event['close'] > origin['price'] if up else event['close'] < origin['price']
+        return origin['side'] == event['side'] and (
+            event['close'] > origin['price'] if up else event['close'] < origin['price'])
     return event['close'] > origin['top'] if up else event['close'] < origin['bottom']
 
 
@@ -335,7 +336,7 @@ def format_notice(pair, event):
         entry = event['fvg_top'] if up else event['fvg_bottom']
         stop = event['protection']
         risk = abs(entry - stop)
-        lines.append(f'Limite {price(entry)} · SL {price(stop)}')
+        lines.append(f'Limite {price(entry)} · Stop estrutural {price(stop)}')
         target = event.get('liquidity_target')
         if target:
             level = target['price']
@@ -353,7 +354,8 @@ def format_notice(pair, event):
                     else 'Reversão · varredura e recuperação')
     else:
         reference = f'{origin["tf"]} {origin["kind"]} {price(origin["bottom"])}–{price(origin["top"])}'
-        reaction = 'Toque'
+        reaction = ('Quebra através de zona contrária'
+                    if origin.get('side') not in (None, event['direction']) else 'Toque')
 
     lines.append(f'{reaction} · {reference}')
     if origin.get('flip_close_ts') is not None:

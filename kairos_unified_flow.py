@@ -258,6 +258,58 @@ def _is_next_confirmation(origin, sequence, tf, event, progress, first_observed)
             and previous['break'] < event['close_ts'])
 
 
+def _entry_status(zone, minute, cutoff, opposite_break):
+    """Classify the frozen FVG using only evidence available at cutoff."""
+    up = zone['direction'] == 'UP'
+    floor, ceiling = zone['fvg_bottom'], zone['fvg_top']
+    ready = zone['confirmation_close_ts']
+    invalidated = opposite_break is not None and zone['break_ts'] < opposite_break <= cutoff
+    first_touch = None
+    for bar in minute:
+        if bar['t'] < ready or bar['t'] + MINUTE > cutoff:
+            continue
+        if bar['c'] < floor if up else bar['c'] > ceiling:
+            invalidated = True
+        if bar['l'] <= zone['protection'] if up else bar['h'] >= zone['protection']:
+            invalidated = True
+        if first_touch is None and bar['h'] >= floor and bar['l'] <= ceiling:
+            first_touch = bar['t'] + MINUTE
+    return invalidated, first_touch
+
+
+def _confirmed_entries(progress, minute, opposite_breaks, cutoff, liquidity_levels):
+    """Arm at M15 confirmation, using the causal M5 or M1 FVG."""
+    for (sequence, tf), m15 in progress.items():
+        if tf != 'M15' or not m15['break']:
+            continue
+        confirmed = m15['break']
+        if not cutoff - RETRY_WINDOW <= confirmed <= cutoff:
+            continue
+        m1 = progress[(sequence, 'M1')]
+        m5 = progress[(sequence, 'M5')]
+        zones = (m5.get('zone'), m1.get('zone'))
+        zone = next((candidate for candidate in zones
+                     if candidate and candidate['confirmation_close_ts'] <= confirmed), None)
+        if not zone or zone['origin'].get('expires_ts', cutoff + 1) <= cutoff:
+            continue
+        opposite = 'DOWN' if zone['direction'] == 'UP' else 'UP'
+        invalidated, first_touch = _entry_status(
+            zone, minute, cutoff, opposite_breaks.get((zone['tf'], opposite)))
+        if invalidated or first_touch is not None:
+            continue
+        entry = zone['fvg_top'] if zone['direction'] == 'UP' else zone['fvg_bottom']
+        yield dict(
+            zone, key=f'UNIFIED|{sequence}|ENTRY', tipo='UNIFIED_ENTRY',
+            entry_authorized=True, confirmation_close_ts=confirmed,
+            fvg_ready_ts=zone['confirmation_close_ts'],
+            chain_close_ts={'M1': m1['break'], 'M5': m5['break'], 'M15': confirmed},
+            liquidity_target=_next_liquidity(liquidity_levels, minute, entry, zone['direction'], cutoff),
+            higher_liquidity_target=_next_liquidity(
+                liquidity_levels, minute, entry, zone['direction'], cutoff,
+                timeframes=('W1', 'D1', 'H4')),
+        )
+
+
 def build_events(maps, candles, cutoff, liquidity_levels=()):
     minute = _closed(candles.get('M1', []), MINUTE, cutoff)
     if not minute:
@@ -281,8 +333,11 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
     progress = {}
     first_observed = set()
     result = []
+    opposite_breaks = {}
     for closed, duration, tf, rows, event in sorted(timeline, key=lambda row: row[:2]):
         side = event['side']
+        if event['kind'] in ('BOS', 'CHoCH'):
+            opposite_breaks[(tf, side)] = closed
         balanced = _metrics(rows, event['index'], side, duration)['experimental_balanced'] is True
         eligible = []
         for origin in origins:
@@ -314,13 +369,16 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
             if closed >= cutoff - RETRY_WINDOW:
                 result.append(dict(base, key=f'UNIFIED|{sequence}|{tf}|SHIFT',
                                    confirmation_close_ts=closed, tipo='UNIFIED_SHIFT'))
-        # Freeze the first qualifying zone even if it has already been consumed.
+        if tf == 'M15':
+            continue
+        # Freeze the causal zone even if it has already been consumed.
         protected = event.get('protected_level', event.get('opposite_level'))
         protected_origin = event.get('protected_origin_ts', event.get('opposite_origin_ts'))
         causal_break = dict(event, opposite_level=protected)
         zone = break_fvg(rows, causal_break, [], duration)
         if zone and zone['fvg_displacement'] is True:
             state['has_zone'] = True
+            state['zone'] = dict(base, **zone, protection_origin_ts=protected_origin)
             if (zone['confirmation_close_ts'] >= cutoff - RETRY_WINDOW
                     and break_fvg(rows, causal_break, minute, duration)):
                 entry = zone['fvg_top'] if side == 'UP' else zone['fvg_bottom']
@@ -330,6 +388,7 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                 result.append(dict(base, **zone, key=f'UNIFIED|{sequence}|{tf}|ZONE',
                                    tipo='UNIFIED_ZONE', protection_origin_ts=protected_origin,
                                    liquidity_target=target, higher_liquidity_target=higher_target))
+    result.extend(_confirmed_entries(progress, minute, opposite_breaks, cutoff, liquidity_levels))
     active = [event for event in result if event['origin'].get('expires_ts', cutoff + 1) > cutoff]
     return sorted(active, key=lambda event: event['confirmation_close_ts'])
 
@@ -338,12 +397,15 @@ def format_notice(pair, event):
     origin = event['origin']
     up = event['direction'] == 'UP'
     side = 'COMPRA' if up else 'VENDA'
-    ready = 'fvg_bottom' in event
+    ready = event.get('entry_authorized') is True
+    zone_observed = event.get('tipo') == 'UNIFIED_ZONE'
     observed = event.get('tipo') == 'UNIFIED_STRUCTURE_OBSERVED'
     if ready:
         stage = 'AGUARDAR RETESTE'
     else:
-        stage = 'EM OBSERVAÇÃO' if observed else 'AGUARDAR FVG'
+        stage = ('FVG EM OBSERVAÇÃO' if zone_observed else
+                 'EM OBSERVAÇÃO' if observed else
+                 'CONFIRMAÇÃO' if event['tf'] == 'M15' else 'AGUARDAR FVG')
     icon = '🎯' if ready else '👀'
     lines = [f'{icon} KAIROS | {pair} · {side} {event["tf"]} · {stage}']
 
@@ -378,6 +440,9 @@ def format_notice(pair, event):
     lines.append(f'{event["break_kind"]} {price(event["break_level"])} · {stamp(event["break_ts"])} Portugal')
     if ready:
         lines.append(f'FVG {price(event["fvg_bottom"])}–{price(event["fvg_top"])} · execução manual')
+        closes = event['chain_close_ts']
+        sequence_times = ' · '.join(f'{tf} {stamp(closed)}' for tf, closed in closes.items())
+        lines.append(sequence_times + ' Portugal')
     elif observed:
         lines.append('Deslocamento por validar · sem entrada')
     else:

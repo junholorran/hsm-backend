@@ -1,4 +1,4 @@
-"""One causal setup with independent native M1, M5 and M15 updates."""
+"""Follow native M1 → M5 → M15 confirmations from one causal origin."""
 import hashlib
 import json
 import os
@@ -16,6 +16,8 @@ from kairos_ludo_structure import structure_snapshot
 from kairos_setup_evidence_replay import assess_setup
 
 MAX_SEND_AGE_MS = 90_000
+FIRST_BREAK_WINDOW_MS = 90_000
+PREVIOUS_CONFIRMATION = {"M5": "M1", "M15": "M5"}
 
 
 def delivery_age_ms(event, now_ms):
@@ -120,15 +122,15 @@ def _poi_origins(maps, minute, cutoff, candles=None):
                         continue
                     evidence.update(formation_ts=formation,
                                     formation_close_ts=formation_close({'created_ts': formed_at}, tf))
-                previous_touch = False
                 for index, bar in enumerate(minute):
                     touched = bar['t'] >= ready and bar['h'] >= bottom and bar['l'] <= top
-                    if index and touched and not previous_touch and bar['t'] + MINUTE >= since:
+                    if index and touched and bar['t'] + MINUTE >= since:
                         touch = bar['t'] + MINUTE
                         yield dict(id=_id('POI', tf, kind, formed, bottom, top, touch),
                                    tf=tf, kind=kind, ts=touch, bottom=bottom, top=top,
                                    side='UP' if kind.endswith('_bullish') else 'DOWN', **evidence)
-                    previous_touch = touched
+                    if touched:
+                        break
 
 
 def _sweep_origins(candles, minute, levels, cutoff):
@@ -210,7 +212,8 @@ def _qualifies(origin, event):
     if 'sweep' in origin:
         return origin['side'] == event['side'] and (
             event['close'] > origin['price'] if up else event['close'] < origin['price'])
-    return event['close'] > origin['top'] if up else event['close'] < origin['bottom']
+    return origin['side'] == event['side'] and (
+        event['close'] > origin['top'] if up else event['close'] < origin['bottom'])
 
 
 def _next_liquidity(levels, minute, entry, side, cutoff, *, timeframes=HTF_FVG_TFS):
@@ -242,6 +245,19 @@ def _next_liquidity(levels, minute, entry, side, cutoff, *, timeframes=HTF_FVG_T
     ), default=None)
 
 
+def _is_next_confirmation(origin, sequence, tf, event, progress, first_observed):
+    if (sequence, tf) in first_observed:
+        return False
+    if tf == 'M1':
+        first_kind = 'BOS' if origin.get('accepted') else 'CHoCH'
+        return (event['kind'] == first_kind
+                and 0 < event['close_ts'] - origin['ts'] <= FIRST_BREAK_WINDOW_MS)
+    previous_tf = PREVIOUS_CONFIRMATION.get(tf)
+    previous = progress.get((sequence, previous_tf))
+    return (event['kind'] == 'BOS' and previous is not None
+            and previous['break'] < event['close_ts'])
+
+
 def build_events(maps, candles, cutoff, liquidity_levels=()):
     minute = _closed(candles.get('M1', []), MINUTE, cutoff)
     if not minute:
@@ -263,21 +279,21 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                             for event in structure_snapshot(rows, duration, cutoff, include_protected=True)['events']
                             if event['close_ts'] >= cutoff - 2 * TOUCH_WINDOW - RETRY_WINDOW)
     progress = {}
-    selected = {}
     first_observed = set()
     result = []
     for closed, duration, tf, rows, event in sorted(timeline, key=lambda row: row[:2]):
         side = event['side']
         balanced = _metrics(rows, event['index'], side, duration)['experimental_balanced'] is True
-        eligible = [origin for origin in origins if _qualifies(origin, event)]
+        eligible = []
+        for origin in origins:
+            sequence = _id(origin['id'], side)
+            if _qualifies(origin, event) and _is_next_confirmation(
+                    origin, sequence, tf, event, progress, first_observed):
+                eligible.append(origin)
         if not eligible:
             continue
         sweep_candidates = [origin for origin in eligible if 'sweep' in origin]
-        previous = selected.get(side)
-        if previous in eligible and ('sweep' in previous or not sweep_candidates):
-            origin = previous
-        else:
-            origin = max(sweep_candidates or eligible, key=lambda o: (o['ts'], PRIORITY[o['tf']]))
+        origin = max(sweep_candidates or eligible, key=lambda o: (o['ts'], PRIORITY[o['tf']]))
         sequence = _id(origin['id'], side)
         base = dict(notice_kind='UNIFIED_FLOW', tf=tf, direction=side, origin=origin,
                     sequence_id=sequence, break_level=event['level'], break_kind=event['kind'],
@@ -290,7 +306,6 @@ def build_events(maps, candles, cutoff, liquidity_levels=()):
                 result.append(dict(base, key=f'UNIFIED|{sequence}|{tf}|FIRST_OBSERVED',
                                    confirmation_close_ts=closed, tipo='UNIFIED_STRUCTURE_OBSERVED'))
             continue
-        selected[side] = origin
         state = progress.setdefault(scope, {'break': None, 'has_zone': False})
         if state['has_zone']:
             continue

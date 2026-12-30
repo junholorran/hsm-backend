@@ -254,7 +254,8 @@ def _is_next_confirmation(origin, sequence, tf, event, progress, first_observed)
                 and 0 < event['close_ts'] - origin['ts'] <= FIRST_BREAK_WINDOW_MS)
     previous_tf = PREVIOUS_CONFIRMATION.get(tf)
     previous = progress.get((sequence, previous_tf))
-    return (event['kind'] == 'BOS' and previous is not None
+    confirmation_kind = 'BOS' if origin.get('accepted') else 'CHoCH'
+    return (event['kind'] == confirmation_kind and previous is not None
             and previous['break'] < event['close_ts'])
 
 

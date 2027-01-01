@@ -374,7 +374,7 @@ def format_notice(pair, event):
 _shadow_events = {}
 
 
-def observe(pair, events, cutoff):
+def observe(pair, events, cutoff, *, candles=None):
     """Emit real scanner evidence without publishing a Telegram plan."""
     events = tuple(events)
     pending = _shadow_events.setdefault(pair, {})
@@ -387,11 +387,25 @@ def observe(pair, events, cutoff):
         pending[event['key']] = event['confirmation_close_ts']
         origin = event['origin']
         evidence = assess_setup(event, events, cutoff_ts=cutoff)
-        print('[KAIROS_SETUP_EVIDENCE_SHADOW] ' + json.dumps({
+        report = {
             'pair': pair, 'sequence_id': event['sequence_id'],
             'tf': event['tf'], 'ready_ts': event['confirmation_close_ts'],
             **asdict(evidence),
-        }, separators=(',', ':')), flush=True)
+        }
+        if candles is not None:
+            # Explanatory only: neither eligibility nor the Telegram event changes.
+            # Use event time, not scanner wall time; never use future H1/H4 closes.
+            try:
+                from kairos_origin_evidence import classify_origin
+                report['origin_evidence'] = classify_origin(
+                    origin, event['direction'], event['confirmation_close_ts'],
+                    native_rows=candles.get(origin['tf'], ()), minute_rows=candles.get('M1', ()))
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                report['origin_evidence'] = {
+                    'status': 'EVIDENCIA_INSUFICIENTE', 'entry_authorized': False,
+                    'error_type': type(exc).__name__}
+        print('[KAIROS_SETUP_EVIDENCE_SHADOW] ' + json.dumps(
+            report, separators=(',', ':')), flush=True)
         print('[KAIROS_UNIFIED_SHADOW] ' + json.dumps({
             'pair': pair, 'sequence_id': event['sequence_id'], 'tf': event['tf'],
             'side': event['direction'], 'type': event['tipo'],
